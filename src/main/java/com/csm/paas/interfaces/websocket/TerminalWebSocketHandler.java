@@ -1,6 +1,7 @@
 package com.csm.paas.interfaces.websocket;
 
 import io.fabric8.kubernetes.client.KubernetesClient;
+import io.fabric8.kubernetes.client.dsl.ExecListener;
 import io.fabric8.kubernetes.client.dsl.ExecWatch;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -48,27 +49,39 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
                     .redirectingOutput()
                     .redirectingError()
                     .withTTY()
-                    .exec("sh");
+                    .usingListener(new SimpleListener(session))
+                    .exec("sh", "-c", "bash || sh");
 
             execWatches.put(session.getId(), watch);
 
-            Thread pump = new Thread(() -> {
+            // Read output stream in a separate thread
+            new Thread(() -> {
                 try {
                     byte[] buffer = new byte[1024];
-                    int len;
-                    while ((len = watch.getOutput().read(buffer)) != -1) {
+                    int read;
+                    while ((read = watch.getOutput().read(buffer)) != -1) {
                         if (session.isOpen()) {
-                            session.sendMessage(new TextMessage(new String(buffer, 0, len)));
+                            session.sendMessage(new TextMessage(new String(buffer, 0, read)));
+                        } else {
+                            break;
                         }
                     }
                 } catch (IOException e) {
-                    log.warn("Terminal output stream error", e);
-                } catch (Exception e) {
-                    log.warn("Terminal output pump error", e);
+                    if ("closed".equals(e.getMessage()) || e.getMessage().contains("closed")) {
+                        log.warn("Terminal output stream closed for pod: {}", podName);
+                        try {
+                            if (session.isOpen()) {
+                                session.sendMessage(new TextMessage("\r\n[Terminal connection closed or shell not found in container]\r\n"));
+                                session.close();
+                            }
+                        } catch (IOException ex) {
+                            log.error("Error closing session after stream closed", ex);
+                        }
+                    } else {
+                        log.error("Error reading output stream", e);
+                    }
                 }
-            }, "terminal-output-pump-" + session.getId());
-            pump.setDaemon(true);
-            pump.start();
+            }).start();
         } else {
             session.close();
         }
@@ -88,6 +101,45 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
         ExecWatch watch = execWatches.remove(session.getId());
         if (watch != null) {
             watch.close();
+        }
+    }
+
+    private static class SimpleListener implements ExecListener {
+        private final WebSocketSession session;
+
+        public SimpleListener(WebSocketSession session) {
+            this.session = session;
+        }
+
+        @Override
+        public void onOpen() {
+            log.info("Exec watch opened for session: {}", session.getId());
+        }
+
+        @Override
+        public void onFailure(Throwable t, Response failureResponse) {
+            log.error("Exec watch failed for session: {}", session.getId(), t);
+            try {
+                if (session.isOpen()) {
+                    session.sendMessage(new TextMessage("\r\n[Terminal error: " + t.getMessage() + "]\r\n"));
+                    session.close();
+                }
+            } catch (IOException e) {
+                log.error("Error closing session on failure", e);
+            }
+        }
+
+        @Override
+        public void onClose(int code, String reason) {
+            log.info("Exec watch closed for session: {} code: {}, reason: {}", session.getId(), code, reason);
+            try {
+                if (session.isOpen()) {
+                    session.sendMessage(new TextMessage("\r\n[Terminal closed]\r\n"));
+                    session.close();
+                }
+            } catch (IOException e) {
+                log.error("Error closing session", e);
+            }
         }
     }
 }

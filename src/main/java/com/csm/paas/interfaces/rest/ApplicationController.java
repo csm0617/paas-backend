@@ -108,6 +108,6 @@ public class ApplicationController {
         int port = request.getServerPort();
         boolean isDefaultPort = ("ws".equals(scheme) && port == 80) || ("wss".equals(scheme) && port == 443);
         String portPart = isDefaultPort ? "" : ":" + port;
-        return Result.success(String.format("%s://%s%s/ws/terminal/%s/%s", scheme, host, portPart, namespace, podName));
+        return Result.success(String.format("%s://%s%s/api/v1/ws/pods/terminal/%s/%s", scheme, host, portPart, namespace, podName));
     }
 }

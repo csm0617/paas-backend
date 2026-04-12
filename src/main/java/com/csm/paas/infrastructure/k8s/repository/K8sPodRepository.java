@@ -65,6 +65,15 @@ public class K8sPodRepository implements PodRepository {
         return statuses != null && !statuses.isEmpty();
     }
 
+    @Override
+    public String getLogs(String name, String namespace, int tailLines) {
+        return kubernetesClient.pods()
+                .inNamespace(namespace)
+                .withName(name)
+                .tailingLines(tailLines)
+                .getLog();
+    }
+
     private Pod mapToDomainPod(io.fabric8.kubernetes.api.model.Pod k8sPod) {
         String status = "Unknown";
         String podIP = null;

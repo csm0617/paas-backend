@@ -2,6 +2,8 @@ package com.csm.paas.interfaces.rest;
 
 
 import com.csm.paas.application.service.ApplicationNotFoundException;
+import com.csm.paas.application.service.NamespaceNotFoundException;
+import com.csm.paas.application.service.PodNotFoundException;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ControllerAdvice;
@@ -21,6 +23,22 @@ public class GlobalExceptionHandler {
     @ResponseBody
     public Result<Void> handleApplicationNotFoundException(ApplicationNotFoundException ex) {
         logger.warn("Application not found: {}", ex.getMessage());
+        return Result.error(404, ex.getMessage());
+    }
+
+    @ExceptionHandler(NamespaceNotFoundException.class)
+    @ResponseStatus(HttpStatus.NOT_FOUND)
+    @ResponseBody
+    public Result<Void> handleNamespaceNotFoundException(NamespaceNotFoundException ex) {
+        logger.warn("Namespace not found: {}", ex.getMessage());
+        return Result.error(404, ex.getMessage());
+    }
+
+    @ExceptionHandler(PodNotFoundException.class)
+    @ResponseStatus(HttpStatus.NOT_FOUND)
+    @ResponseBody
+    public Result<Void> handlePodNotFoundException(PodNotFoundException ex) {
+        logger.warn("Pod not found: {}", ex.getMessage());
         return Result.error(404, ex.getMessage());
     }
 
