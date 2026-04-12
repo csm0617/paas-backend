@@ -4,6 +4,10 @@ package com.csm.paas.infrastructure.k8s.repository;
 import com.csm.paas.infrastructure.k8s.mapper.DeploymentMapper;
 import io.fabric8.kubernetes.api.model.apps.Deployment;
 import io.fabric8.kubernetes.api.model.apps.DeploymentList;
+import io.fabric8.kubernetes.api.model.Service;
+import io.fabric8.kubernetes.api.model.ServiceBuilder;
+import io.fabric8.kubernetes.api.model.networking.v1.Ingress;
+import io.fabric8.kubernetes.api.model.networking.v1.IngressBuilder;
 import io.fabric8.kubernetes.client.KubernetesClient;
 import org.springframework.stereotype.Repository;
 
@@ -85,6 +89,65 @@ public class K8sApplicationDeploymentRepository implements com.csm.paas.domain.a
                 .resource(k8sDeployment)
                 .createOrReplace();
                 
+        // 3.5 Create Service if enabled
+        if (deployment.network() != null && Boolean.TRUE.equals(deployment.network().enableService())) {
+            String svcType = (deployment.network().serviceType() != null && !deployment.network().serviceType().isEmpty()) 
+                ? deployment.network().serviceType() : "ClusterIP";
+
+            Service service = new ServiceBuilder()
+                    .withNewMetadata()
+                    .withName(deployment.name())
+                    .withNamespace(deployment.namespace())
+                    .endMetadata()
+                    .withNewSpec()
+                    .withType(svcType)
+                    .addNewPort()
+                    .withPort(deployment.container().port())
+                    .withNewTargetPort(deployment.container().port())
+                    .endPort()
+                    .withSelector(java.util.Map.of("app", deployment.name()))
+                    .endSpec()
+                    .build();
+
+            client.services().inNamespace(deployment.namespace()).resource(service).serverSideApply();
+
+            // Create Ingress if enabled (only if Service is also enabled)
+            if (Boolean.TRUE.equals(deployment.network().enableIngress()) && deployment.network().ingressDomain() != null && !deployment.network().ingressDomain().isEmpty()) {
+                Ingress ingress = new IngressBuilder()
+                        .withNewMetadata()
+                        .withName(deployment.name())
+                        .withNamespace(deployment.namespace())
+                        .endMetadata()
+                        .withNewSpec()
+                        .addNewRule()
+                        .withHost(deployment.network().ingressDomain())
+                        .withNewHttp()
+                        .addNewPath()
+                        .withPath("/")
+                        .withPathType("Prefix")
+                        .withNewBackend()
+                        .withNewService()
+                        .withName(deployment.name())
+                        .withNewPort().withNumber(deployment.container().port()).endPort()
+                        .endService()
+                        .endBackend()
+                        .endPath()
+                        .endHttp()
+                        .endRule()
+                        .endSpec()
+                        .build();
+
+                client.network().v1().ingresses().inNamespace(deployment.namespace()).resource(ingress).serverSideApply();
+            } else {
+                // Delete ingress if it exists but is no longer enabled
+                client.network().v1().ingresses().inNamespace(deployment.namespace()).withName(deployment.name()).delete();
+            }
+        } else {
+            // Delete service and ingress if service is no longer enabled
+            client.services().inNamespace(deployment.namespace()).withName(deployment.name()).delete();
+            client.network().v1().ingresses().inNamespace(deployment.namespace()).withName(deployment.name()).delete();
+        }
+
         // 4. Create/Update HPA
         if (deployment.scaling().targetCpuUtilization() != null) {
             io.fabric8.kubernetes.api.model.autoscaling.v2.HorizontalPodAutoscaler hpa = new io.fabric8.kubernetes.api.model.autoscaling.v2.HorizontalPodAutoscalerBuilder()
@@ -177,6 +240,16 @@ public class K8sApplicationDeploymentRepository implements com.csm.paas.domain.a
             client.autoscaling().v2().horizontalPodAutoscalers()
                     .inNamespace(deployment.namespace())
                     .withName(deployment.name() + "-hpa")
+                    .delete();
+            
+            client.services()
+                    .inNamespace(deployment.namespace())
+                    .withName(deployment.name())
+                    .delete();
+            
+            client.network().v1().ingresses()
+                    .inNamespace(deployment.namespace())
+                    .withName(deployment.name())
                     .delete();
         });
     }

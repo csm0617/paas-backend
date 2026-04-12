@@ -42,7 +42,11 @@ public class ApplicationDeploymentAppService {
             ProbeSpec livenessProbe,
             ProbeSpec readinessProbe,
             Integer targetCpuUtilization,
-            Integer targetMemoryUtilization
+            Integer targetMemoryUtilization,
+            Boolean enableService,
+            String serviceType,
+            Boolean enableIngress,
+            String ingressDomain
     ) {}
 
     public DeploymentId deploy(DeployCommand command) {
@@ -50,13 +54,20 @@ public class ApplicationDeploymentAppService {
         ContainerSpec containerSpec = new ContainerSpec(command.image(), command.port(), command.env(), command.livenessProbe(), command.readinessProbe());
         ScalingPolicy scalingPolicy = new ScalingPolicy(command.replicas(), command.maxReplicas(), command.targetCpuUtilization(), command.targetMemoryUtilization());
         ConfigSpec configSpec = new ConfigSpec(command.configs(), command.secrets());
+        com.csm.paas.domain.application.NetworkSpec networkSpec = new com.csm.paas.domain.application.NetworkSpec(
+                command.enableService(),
+                command.serviceType(),
+                command.enableIngress(),
+                command.ingressDomain()
+        );
         
         ApplicationDeployment deployment = ApplicationDeployment.create(
                 command.name(),
                 command.namespace(),
                 containerSpec,
                 scalingPolicy,
-                configSpec
+                configSpec,
+                networkSpec
         );
         
         repository.save(deployment);

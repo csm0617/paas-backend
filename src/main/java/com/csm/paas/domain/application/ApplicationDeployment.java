@@ -8,40 +8,52 @@ public class    ApplicationDeployment {
     private ContainerSpec container;
     private ScalingPolicy scaling;
     private ConfigSpec config;
+    private NetworkSpec network;
     private DeploymentStatus status;
 
-    private ApplicationDeployment(DeploymentId id, String name, String namespace, ContainerSpec container, ScalingPolicy scaling, ConfigSpec config, DeploymentStatus status) {
+    private ApplicationDeployment(DeploymentId id, String name, String namespace, ContainerSpec container, ScalingPolicy scaling, ConfigSpec config, NetworkSpec network, DeploymentStatus status) {
         this.id = id;
         this.name = name;
         this.namespace = namespace;
         this.container = container;
         this.scaling = scaling;
         this.config = config != null ? config : new ConfigSpec(null, null);
+        this.network = network != null ? network : new NetworkSpec(false, "ClusterIP", false, null);
         this.status = status;
     }
 
-    public static ApplicationDeployment create(String name, String namespace, ContainerSpec container, ScalingPolicy scaling, ConfigSpec config) {
+    public static ApplicationDeployment create(String name, String namespace, ContainerSpec container, ScalingPolicy scaling, ConfigSpec config, NetworkSpec network) {
         if (name == null || name.trim().isEmpty()) {
             throw new IllegalArgumentException("Deployment name cannot be null or empty");
         }
         if (namespace == null || namespace.trim().isEmpty()) {
             throw new IllegalArgumentException("Namespace cannot be null or empty");
         }
-        return new ApplicationDeployment(DeploymentId.generate(), name, namespace, container, scaling, config, DeploymentStatus.PENDING);
+        return new ApplicationDeployment(DeploymentId.generate(), name, namespace, container, scaling, config, network, DeploymentStatus.PENDING);
     }
     
     // Legacy create
-    public static ApplicationDeployment create(String name, String namespace, ContainerSpec container, ScalingPolicy scaling) {
-        return create(name, namespace, container, scaling, new ConfigSpec(null, null));
+    public static ApplicationDeployment create(String name, String namespace, ContainerSpec container, ScalingPolicy scaling, ConfigSpec config) {
+        return create(name, namespace, container, scaling, config, new NetworkSpec(false, "ClusterIP", false, null));
     }
 
-    public static ApplicationDeployment restore(DeploymentId id, String name, String namespace, ContainerSpec container, ScalingPolicy scaling, ConfigSpec config, DeploymentStatus status) {
-        return new ApplicationDeployment(id, name, namespace, container, scaling, config, status);
+    // Legacy create without ConfigSpec and NetworkSpec
+    public static ApplicationDeployment create(String name, String namespace, ContainerSpec container, ScalingPolicy scaling) {
+        return create(name, namespace, container, scaling, new ConfigSpec(null, null), new NetworkSpec(false, "ClusterIP", false, null));
+    }
+
+    public static ApplicationDeployment restore(DeploymentId id, String name, String namespace, ContainerSpec container, ScalingPolicy scaling, ConfigSpec config, NetworkSpec network, DeploymentStatus status) {
+        return new ApplicationDeployment(id, name, namespace, container, scaling, config, network, status);
     }
     
     // Legacy restore
+    public static ApplicationDeployment restore(DeploymentId id, String name, String namespace, ContainerSpec container, ScalingPolicy scaling, ConfigSpec config, DeploymentStatus status) {
+        return restore(id, name, namespace, container, scaling, config, new NetworkSpec(false, "ClusterIP", false, null), status);
+    }
+    
+    // Legacy restore without ConfigSpec
     public static ApplicationDeployment restore(DeploymentId id, String name, String namespace, ContainerSpec container, ScalingPolicy scaling, DeploymentStatus status) {
-        return restore(id, name, namespace, container, scaling, new ConfigSpec(null, null), status);
+        return restore(id, name, namespace, container, scaling, new ConfigSpec(null, null), new NetworkSpec(false, "ClusterIP", false, null), status);
     }
 
     public void scaleTo(int replicas) {
@@ -82,6 +94,10 @@ public class    ApplicationDeployment {
 
     public ConfigSpec config() {
         return config;
+    }
+
+    public NetworkSpec network() {
+        return network;
     }
 
     public void stop() {
