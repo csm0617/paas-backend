@@ -1,0 +1,5 @@
+k8s:
+  kubeconfig: classpath:kube-admin.conf # 可选，指定 kubeconfig 文件路径进行客户端初始化（支持 classpath: 或 file: 等相对路径前缀）
+  master-url: # 可选，不填则使用默认规则（本地 kubeconfig 或集群内 ServiceAccount）
+  oauth-token: # 可选
+  trust-certs: true
