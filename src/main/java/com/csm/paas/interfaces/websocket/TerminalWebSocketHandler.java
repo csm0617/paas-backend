@@ -42,46 +42,54 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
             String podName = parts[parts.length - 1];
             String namespace = parts[parts.length - 2];
 
-            ExecWatch watch = kubernetesClient.pods()
-                    .inNamespace(namespace)
-                    .withName(podName)
-                    .redirectingInput()
-                    .redirectingOutput()
-                    .redirectingError()
-                    .withTTY()
-                    .usingListener(new SimpleListener(session))
-                    .exec("sh", "-c", "bash || sh");
+            try {
+                ExecWatch watch = kubernetesClient.pods()
+                        .inNamespace(namespace)
+                        .withName(podName)
+                        .redirectingInput()
+                        .redirectingOutput()
+                        .redirectingError()
+                        .withTTY()
+                        .usingListener(new SimpleListener(session))
+                        .exec("sh", "-c", "bash || sh");
 
-            execWatches.put(session.getId(), watch);
+                execWatches.put(session.getId(), watch);
 
-            // Read output stream in a separate thread
-            new Thread(() -> {
-                try {
-                    byte[] buffer = new byte[1024];
-                    int read;
-                    while ((read = watch.getOutput().read(buffer)) != -1) {
-                        if (session.isOpen()) {
-                            session.sendMessage(new TextMessage(new String(buffer, 0, read)));
-                        } else {
-                            break;
-                        }
-                    }
-                } catch (IOException e) {
-                    if ("closed".equals(e.getMessage()) || e.getMessage().contains("closed")) {
-                        log.warn("Terminal output stream closed for pod: {}", podName);
-                        try {
+                // Read output stream in a separate thread
+                new Thread(() -> {
+                    try {
+                        byte[] buffer = new byte[1024];
+                        int read;
+                        while ((read = watch.getOutput().read(buffer)) != -1) {
                             if (session.isOpen()) {
-                                session.sendMessage(new TextMessage("\r\n[Terminal connection closed or shell not found in container]\r\n"));
-                                session.close();
+                                session.sendMessage(new TextMessage(new String(buffer, 0, read)));
+                            } else {
+                                break;
                             }
-                        } catch (IOException ex) {
-                            log.error("Error closing session after stream closed", ex);
                         }
-                    } else {
-                        log.error("Error reading output stream", e);
+                    } catch (IOException e) {
+                        if (e.getMessage() != null && (e.getMessage().contains("closed") || e.getMessage().contains("Stream closed"))) {
+                            log.warn("Terminal output stream closed for pod: {}", podName);
+                            try {
+                                if (session.isOpen()) {
+                                    session.sendMessage(new TextMessage("\r\n[Terminal connection closed or shell not found in container]\r\n"));
+                                    session.close();
+                                }
+                            } catch (IOException ex) {
+                                log.error("Error closing session after stream closed", ex);
+                            }
+                        } else {
+                            log.error("Error reading output stream", e);
+                        }
                     }
+                }).start();
+            } catch (Exception e) {
+                log.error("Failed to establish terminal connection to pod {} in namespace {}", podName, namespace, e);
+                if (session.isOpen()) {
+                    session.sendMessage(new TextMessage("\r\n[Failed to connect to pod terminal: " + e.getMessage() + "]\r\n"));
+                    session.close();
                 }
-            }).start();
+            }
         } else {
             session.close();
         }
