@@ -320,6 +320,11 @@ public class K8sApplicationDeploymentRepository implements com.csm.paas.domain.a
                     .inNamespace(deployment.namespace())
                     .withName(deployment.name())
                     .delete();
+
+            client.services()
+                    .inNamespace(deployment.namespace())
+                    .withName(deployment.name() + "-ext")
+                    .delete();
             
             client.network().v1().ingresses()
                     .inNamespace(deployment.namespace())
