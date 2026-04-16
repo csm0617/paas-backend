@@ -98,6 +98,20 @@ public class K8sApplicationDeploymentRepository implements com.csm.paas.domain.a
             String svcType = (deployment.network().serviceType() != null && !deployment.network().serviceType().isEmpty()) 
                 ? deployment.network().serviceType() : "ClusterIP";
 
+            List<io.fabric8.kubernetes.api.model.ServicePort> servicePorts = deployment.container().ports().stream()
+                    .map(p -> {
+                        io.fabric8.kubernetes.api.model.ServicePortBuilder builder = new io.fabric8.kubernetes.api.model.ServicePortBuilder()
+                                .withName(p.protocol().toLowerCase() + "-" + p.port())
+                                .withPort(p.port())
+                                .withTargetPort(new io.fabric8.kubernetes.api.model.IntOrString(p.port()))
+                                .withProtocol(p.protocol());
+                        if ("NodePort".equals(deployment.network().serviceType()) && p.nodePort() != null) {
+                            builder.withNodePort(p.nodePort());
+                        }
+                        return builder.build();
+                    })
+                    .collect(Collectors.toList());
+
             Service service = new ServiceBuilder()
                     .withNewMetadata()
                     .withName(deployment.name())
@@ -106,18 +120,24 @@ public class K8sApplicationDeploymentRepository implements com.csm.paas.domain.a
                     .endMetadata()
                     .withNewSpec()
                     .withType(svcType)
-                    .addNewPort()
-                    .withPort(deployment.container().port())
-                    .withNewTargetPort(deployment.container().port())
-                    .endPort()
                     .withSelector(java.util.Map.of("app", deployment.name()))
+                    .withPorts(servicePorts)
                     .endSpec()
                     .build();
 
-            client.services().inNamespace(deployment.namespace()).resource(service).serverSideApply();
+            Service existingService = client.services().inNamespace(deployment.namespace()).withName(deployment.name()).get();
+            if (existingService != null) {
+                service.getSpec().setClusterIP(existingService.getSpec().getClusterIP());
+                if (existingService.getSpec().getClusterIPs() != null) {
+                    service.getSpec().setClusterIPs(existingService.getSpec().getClusterIPs());
+                }
+                service.getMetadata().setResourceVersion(existingService.getMetadata().getResourceVersion());
+            }
+            client.services().inNamespace(deployment.namespace()).resource(service).createOrReplace();
 
             // Create Ingress if enabled (only if Service is also enabled)
             if (Boolean.TRUE.equals(deployment.network().enableIngress()) && deployment.network().ingressDomain() != null && !deployment.network().ingressDomain().isEmpty()) {
+                int primaryPort = deployment.container().ports().isEmpty() ? 80 : deployment.container().ports().get(0).port();
                 Ingress ingress = new IngressBuilder()
                         .withNewMetadata()
                         .withName(deployment.name())
@@ -134,7 +154,7 @@ public class K8sApplicationDeploymentRepository implements com.csm.paas.domain.a
                         .withNewBackend()
                         .withNewService()
                         .withName(deployment.name())
-                        .withNewPort().withNumber(deployment.container().port()).endPort()
+                        .withNewPort().withNumber(primaryPort).endPort()
                         .endService()
                         .endBackend()
                         .endPath()
@@ -143,7 +163,7 @@ public class K8sApplicationDeploymentRepository implements com.csm.paas.domain.a
                         .endSpec()
                         .build();
 
-                client.network().v1().ingresses().inNamespace(deployment.namespace()).resource(ingress).serverSideApply();
+                client.network().v1().ingresses().inNamespace(deployment.namespace()).resource(ingress).createOrReplace();
             } else {
                 // Delete ingress if it exists but is no longer enabled
                 client.network().v1().ingresses().inNamespace(deployment.namespace()).withName(deployment.name()).delete();
