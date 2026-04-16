@@ -86,3 +86,4 @@ Desktop.ini
 # Kubernetes config (敏感文件，避免误提交)
 *.conf
 !src/main/resources/kube-admin.conf
+/target/

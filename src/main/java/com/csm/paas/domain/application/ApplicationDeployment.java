@@ -2,7 +2,7 @@ package com.csm.paas.domain.application;
 
 import java.util.Map;
 
-public class    ApplicationDeployment {
+public class ApplicationDeployment {
 
     private final DeploymentId id;
     private final String name;
@@ -15,7 +15,19 @@ public class    ApplicationDeployment {
     private DeploymentStatus status;
 
     private ApplicationDeployment(DeploymentId id, String name, String namespace, ContainerSpec container, ScalingPolicy scaling, ConfigSpec config, NetworkSpec network, SchedulingSpec scheduling, DeploymentStatus status) {
-        this.id = id;
+        if (name == null || name.isBlank()) {
+            throw new IllegalArgumentException("Application name cannot be null or empty");
+        }
+        if (namespace == null || namespace.isBlank()) {
+            throw new IllegalArgumentException("Namespace cannot be null or empty");
+        }
+        if (container == null) {
+            throw new IllegalArgumentException("Container specification cannot be null");
+        }
+        if (container.ports() == null || container.ports().isEmpty()) {
+            throw new IllegalArgumentException("Container must have at least one port configured");
+        }
+        this.id = id != null ? id : DeploymentId.generate();
         this.name = name;
         this.namespace = namespace;
         this.container = container;
@@ -23,16 +35,10 @@ public class    ApplicationDeployment {
         this.config = config != null ? config : new ConfigSpec(null, null);
         this.network = network != null ? network : new NetworkSpec(false, "ClusterIP", false, null);
         this.scheduling = scheduling != null ? scheduling : new SchedulingSpec(Map.of(), null, null);
-        this.status = status;
+        this.status = status != null ? status : DeploymentStatus.PENDING;
     }
 
     public static ApplicationDeployment create(String name, String namespace, ContainerSpec container, ScalingPolicy scaling, ConfigSpec config, NetworkSpec network, SchedulingSpec scheduling) {
-        if (name == null || name.trim().isEmpty()) {
-            throw new IllegalArgumentException("Deployment name cannot be null or empty");
-        }
-        if (namespace == null || namespace.trim().isEmpty()) {
-            throw new IllegalArgumentException("Namespace cannot be null or empty");
-        }
         return new ApplicationDeployment(DeploymentId.generate(), name, namespace, container, scaling, config, network, scheduling, DeploymentStatus.PENDING);
     }
 
@@ -71,7 +77,7 @@ public class    ApplicationDeployment {
     public void updateImage(String newImage) {
         this.container = new ContainerSpec(
                 newImage,
-                this.container.port(),
+                this.container.ports(),
                 this.container.envVars(),
                 this.container.livenessProbe(),
                 this.container.readinessProbe(),

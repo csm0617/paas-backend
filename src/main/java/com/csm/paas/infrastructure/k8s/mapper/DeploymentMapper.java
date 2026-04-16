@@ -4,6 +4,7 @@ package com.csm.paas.infrastructure.k8s.mapper;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.csm.paas.domain.application.*;
+import com.csm.paas.domain.application.ContainerPort;
 import io.fabric8.kubernetes.api.model.Affinity;
 import io.fabric8.kubernetes.api.model.Container;
 import io.fabric8.kubernetes.api.model.ContainerBuilder;
@@ -50,10 +51,17 @@ public class DeploymentMapper {
                 .map(e -> new EnvVar(e.getKey(), e.getValue(), null))
                 .collect(Collectors.toList());
 
+        List<io.fabric8.kubernetes.api.model.ContainerPort> k8sPorts = domain.container().ports().stream()
+                .map(p -> new ContainerPortBuilder()
+                        .withContainerPort(p.port())
+                        .withProtocol(p.protocol())
+                        .build())
+                .collect(Collectors.toList());
+
         ContainerBuilder containerBuilder = new ContainerBuilder()
                 .withName(domain.name())
                 .withImage(domain.container().image())
-                .withPorts(new ContainerPortBuilder().withContainerPort(domain.container().port()).build())
+                .withPorts(k8sPorts)
                 .withEnv(envVars);
 
         ResourcesSpec resources = domain.container().resources();
@@ -164,17 +172,17 @@ public class DeploymentMapper {
 
         Container k8sContainer = k8sDeployment.getSpec().getTemplate().getSpec().getContainers().get(0);
 
-        int port = 80;
-        if (k8sContainer.getPorts() != null
-                && !k8sContainer.getPorts().isEmpty()
-                && k8sContainer.getPorts().get(0).getContainerPort() != null) {
-            port = k8sContainer.getPorts().get(0).getContainerPort();
+        List<ContainerPort> domainPorts = new java.util.ArrayList<>();
+        if (k8sContainer.getPorts() != null) {
+            domainPorts = k8sContainer.getPorts().stream()
+                    .map(p -> new ContainerPort(p.getContainerPort(), p.getProtocol() != null ? p.getProtocol() : "TCP", null))
+                    .collect(Collectors.toList());
         }
         Map<String, String> envVars = new HashMap<>();
         if (k8sContainer.getEnv() != null) {
             k8sContainer.getEnv().forEach(env -> envVars.put(env.getName(), env.getValue()));
         }
-        ContainerSpec containerSpec = new ContainerSpec(k8sContainer.getImage(), port, envVars);
+        ContainerSpec containerSpec = new ContainerSpec(k8sContainer.getImage(), domainPorts, envVars);
 
         int replicas = k8sDeployment.getSpec().getReplicas() != null ? k8sDeployment.getSpec().getReplicas() : 1;
         Map<String, String> annotations = k8sDeployment.getMetadata().getAnnotations();

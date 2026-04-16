@@ -95,49 +95,96 @@ public class K8sApplicationDeploymentRepository implements com.csm.paas.domain.a
                 
         // 3.5 Create Service if enabled
         if (deployment.network() != null && Boolean.TRUE.equals(deployment.network().enableService())) {
-            String svcType = (deployment.network().serviceType() != null && !deployment.network().serviceType().isEmpty()) 
-                ? deployment.network().serviceType() : "ClusterIP";
+            List<com.csm.paas.domain.application.ContainerPort> allPorts = deployment.container().ports();
+            
+            // For backward compatibility: if serviceType is NodePort and NO port explicitly enabled NodePort
+            boolean legacyNodePort = "NodePort".equals(deployment.network().serviceType()) 
+                    && allPorts.stream().noneMatch(p -> Boolean.TRUE.equals(p.enableNodePort()));
 
-            List<io.fabric8.kubernetes.api.model.ServicePort> servicePorts = deployment.container().ports().stream()
-                    .map(p -> {
-                        io.fabric8.kubernetes.api.model.ServicePortBuilder builder = new io.fabric8.kubernetes.api.model.ServicePortBuilder()
+            List<com.csm.paas.domain.application.ContainerPort> nodePorts = allPorts.stream()
+                    .filter(p -> Boolean.TRUE.equals(p.enableNodePort()) || legacyNodePort)
+                    .collect(Collectors.toList());
+                    
+            List<com.csm.paas.domain.application.ContainerPort> clusterIpPorts = allPorts.stream()
+                    .filter(p -> !nodePorts.contains(p))
+                    .collect(Collectors.toList());
+
+            // 1. Create NodePort Service
+            if (!nodePorts.isEmpty()) {
+                String svcName = clusterIpPorts.isEmpty() ? deployment.name() : deployment.name() + "-ext";
+                List<io.fabric8.kubernetes.api.model.ServicePort> sps = nodePorts.stream()
+                        .map(p -> {
+                            io.fabric8.kubernetes.api.model.ServicePortBuilder builder = new io.fabric8.kubernetes.api.model.ServicePortBuilder()
+                                    .withName(p.protocol().toLowerCase() + "-" + p.port())
+                                    .withPort(p.port())
+                                    .withTargetPort(new io.fabric8.kubernetes.api.model.IntOrString(p.port()))
+                                    .withProtocol(p.protocol());
+                            if (p.nodePort() != null) {
+                                builder.withNodePort(p.nodePort());
+                            }
+                            return builder.build();
+                        })
+                        .collect(Collectors.toList());
+
+                Service service = new ServiceBuilder()
+                        .withNewMetadata()
+                        .withName(svcName)
+                        .withNamespace(deployment.namespace())
+                        .withLabels(labels)
+                        .endMetadata()
+                        .withNewSpec()
+                        .withType("NodePort")
+                        .withSelector(java.util.Map.of("app", deployment.name()))
+                        .withPorts(sps)
+                        .endSpec()
+                        .build();
+
+                client.services().inNamespace(deployment.namespace()).resource(service).serverSideApply();
+            } else {
+                client.services().inNamespace(deployment.namespace()).withName(deployment.name() + "-ext").delete();
+            }
+
+            // 2. Create ClusterIP Service
+            if (!clusterIpPorts.isEmpty()) {
+                String svcName = deployment.name();
+                List<io.fabric8.kubernetes.api.model.ServicePort> sps = clusterIpPorts.stream()
+                        .map(p -> new io.fabric8.kubernetes.api.model.ServicePortBuilder()
                                 .withName(p.protocol().toLowerCase() + "-" + p.port())
                                 .withPort(p.port())
                                 .withTargetPort(new io.fabric8.kubernetes.api.model.IntOrString(p.port()))
-                                .withProtocol(p.protocol());
-                        if ("NodePort".equals(deployment.network().serviceType()) && p.nodePort() != null) {
-                            builder.withNodePort(p.nodePort());
-                        }
-                        return builder.build();
-                    })
-                    .collect(Collectors.toList());
+                                .withProtocol(p.protocol())
+                                .build())
+                        .collect(Collectors.toList());
 
-            Service service = new ServiceBuilder()
-                    .withNewMetadata()
-                    .withName(deployment.name())
-                    .withNamespace(deployment.namespace())
-                    .withLabels(labels)
-                    .endMetadata()
-                    .withNewSpec()
-                    .withType(svcType)
-                    .withSelector(java.util.Map.of("app", deployment.name()))
-                    .withPorts(servicePorts)
-                    .endSpec()
-                    .build();
+                Service service = new ServiceBuilder()
+                        .withNewMetadata()
+                        .withName(svcName)
+                        .withNamespace(deployment.namespace())
+                        .withLabels(labels)
+                        .endMetadata()
+                        .withNewSpec()
+                        .withType("ClusterIP")
+                        .withSelector(java.util.Map.of("app", deployment.name()))
+                        .withPorts(sps)
+                        .endSpec()
+                        .build();
 
-            Service existingService = client.services().inNamespace(deployment.namespace()).withName(deployment.name()).get();
-            if (existingService != null) {
-                service.getSpec().setClusterIP(existingService.getSpec().getClusterIP());
-                if (existingService.getSpec().getClusterIPs() != null) {
-                    service.getSpec().setClusterIPs(existingService.getSpec().getClusterIPs());
-                }
-                service.getMetadata().setResourceVersion(existingService.getMetadata().getResourceVersion());
+                client.services().inNamespace(deployment.namespace()).resource(service).serverSideApply();
+            } else if (!nodePorts.isEmpty()) {
+                // If clusterIpPorts is empty, the primary service `deployment.name()` is used for NodePort.
+                // Ensure no stale -ext service exists
+                client.services().inNamespace(deployment.namespace()).withName(deployment.name() + "-ext").delete();
+            } else {
+                // Should not happen, but clean up just in case
+                client.services().inNamespace(deployment.namespace()).withName(deployment.name()).delete();
+                client.services().inNamespace(deployment.namespace()).withName(deployment.name() + "-ext").delete();
             }
-            client.services().inNamespace(deployment.namespace()).resource(service).createOrReplace();
 
             // Create Ingress if enabled (only if Service is also enabled)
             if (Boolean.TRUE.equals(deployment.network().enableIngress()) && deployment.network().ingressDomain() != null && !deployment.network().ingressDomain().isEmpty()) {
                 int primaryPort = deployment.container().ports().isEmpty() ? 80 : deployment.container().ports().get(0).port();
+                String targetSvcName = clusterIpPorts.isEmpty() ? deployment.name() : deployment.name(); // Should point to ClusterIP if it exists
+
                 Ingress ingress = new IngressBuilder()
                         .withNewMetadata()
                         .withName(deployment.name())
@@ -153,7 +200,7 @@ public class K8sApplicationDeploymentRepository implements com.csm.paas.domain.a
                         .withPathType("Prefix")
                         .withNewBackend()
                         .withNewService()
-                        .withName(deployment.name())
+                        .withName(targetSvcName)
                         .withNewPort().withNumber(primaryPort).endPort()
                         .endService()
                         .endBackend()
@@ -163,7 +210,7 @@ public class K8sApplicationDeploymentRepository implements com.csm.paas.domain.a
                         .endSpec()
                         .build();
 
-                client.network().v1().ingresses().inNamespace(deployment.namespace()).resource(ingress).createOrReplace();
+                client.network().v1().ingresses().inNamespace(deployment.namespace()).resource(ingress).serverSideApply();
             } else {
                 // Delete ingress if it exists but is no longer enabled
                 client.network().v1().ingresses().inNamespace(deployment.namespace()).withName(deployment.name()).delete();

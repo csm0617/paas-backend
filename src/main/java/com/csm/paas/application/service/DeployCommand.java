@@ -2,12 +2,14 @@ package com.csm.paas.application.service;
 
 import com.csm.paas.domain.application.ProbeSpec;
 import java.util.Map;
+import java.util.List;
 
 public record DeployCommand(
         String name,
         String namespace,
         String image,
-        int port,
+        int port, // Keep legacy field for backwards compatibility with old frontend clients
+        List<PortSpec> ports,
         int replicas,
         int maxReplicas,
         Map<String, String> env,
@@ -28,4 +30,6 @@ public record DeployCommand(
         String serviceType,
         Boolean enableIngress,
         String ingressDomain
-) {}
+) {
+    public record PortSpec(int port, String protocol, Boolean enableNodePort, Integer nodePort) {}
+}

@@ -3,6 +3,7 @@ package com.csm.paas.application.service;
 import com.csm.paas.domain.application.ApplicationDeployment;
 import com.csm.paas.domain.application.ApplicationDeploymentRepository;
 import com.csm.paas.domain.application.ConfigSpec;
+import com.csm.paas.domain.application.ContainerPort;
 import com.csm.paas.domain.application.ContainerSpec;
 import com.csm.paas.domain.application.DeploymentId;
 import com.csm.paas.domain.application.ProbeSpec;
@@ -40,9 +41,22 @@ public class ApplicationDeploymentAppService {
                 command.limitsMemory()
         );
         SchedulingSpec schedulingSpec = new SchedulingSpec(command.nodeSelector(), command.affinityJson(), command.tolerationsJson());
+        java.util.List<ContainerPort> containerPorts = new java.util.ArrayList<>();
+        if (command.ports() != null && !command.ports().isEmpty()) {
+            containerPorts = command.ports().stream()
+                .map(p -> new ContainerPort(p.port(), p.protocol(), p.enableNodePort(), p.nodePort()))
+                .collect(java.util.stream.Collectors.toList());
+        } else if (command.port() > 0) {
+            // Fallback to legacy single port format if the new list format isn't provided
+            containerPorts.add(new ContainerPort(command.port(), "TCP"));
+        } else {
+            // Default fallback
+            containerPorts.add(new ContainerPort(80, "TCP"));
+        }
+
         ContainerSpec containerSpec = new ContainerSpec(
                 command.image(),
-                command.port(),
+                containerPorts,
                 command.env(),
                 command.livenessProbe(),
                 command.readinessProbe(),
