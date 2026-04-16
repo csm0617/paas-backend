@@ -117,4 +117,10 @@ public class ApplicationController {
         String portPart = isDefaultPort ? "" : ":" + port;
         return Result.success(String.format("%s://%s%s/api/v1/ws/pods/terminal/%s/%s", scheme, host, portPart, namespace, podName));
     }
+
+    @GetMapping("/ports/check-nodeport")
+    public Result<Boolean> checkNodePort(@RequestParam int port) {
+        boolean available = appService.isNodePortAvailable(port);
+        return Result.success(available);
+    }
 }

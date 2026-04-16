@@ -200,4 +200,19 @@ public class ApplicationDeploymentAppService {
                 .tailingLines(tailLines)
                 .getLog();
     }
+
+    public boolean isNodePortAvailable(int nodePort) {
+        // Query all services across all namespaces to check if the port is in use
+        java.util.List<io.fabric8.kubernetes.api.model.Service> services = kubernetesClient.services().inAnyNamespace().list().getItems();
+        for (io.fabric8.kubernetes.api.model.Service svc : services) {
+            if (svc.getSpec() != null && svc.getSpec().getPorts() != null) {
+                for (io.fabric8.kubernetes.api.model.ServicePort port : svc.getSpec().getPorts()) {
+                    if (port.getNodePort() != null && port.getNodePort() == nodePort) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
 }
