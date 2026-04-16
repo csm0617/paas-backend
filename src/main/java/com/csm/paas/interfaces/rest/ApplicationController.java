@@ -91,6 +91,12 @@ public class ApplicationController {
         return Result.success(result);
     }
     
+    @GetMapping("/deployments/{namespace}/{name}/yaml")
+    public Result<String> getYaml(@PathVariable String namespace, @PathVariable String name) {
+        String yaml = appService.getApplicationYaml(namespace, name);
+        return Result.success(yaml);
+    }
+    
     @GetMapping("/deployments/{namespace}/{name}/logs")
     public Result<String> getLogs(@PathVariable String namespace, @PathVariable String name, @RequestParam(defaultValue = "100") int tailLines) {
         String logs = appService.getApplicationLogs(namespace, name, tailLines);

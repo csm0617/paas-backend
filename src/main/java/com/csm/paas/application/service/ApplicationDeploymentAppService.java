@@ -133,6 +133,46 @@ public class ApplicationDeploymentAppService {
         logger.info("Application '{}' rollback initiated", name);
     }
     
+    public String getApplicationYaml(String namespace, String name) {
+        StringBuilder sb = new StringBuilder();
+
+        var deployment = kubernetesClient.apps().deployments().inNamespace(namespace).withName(name).get();
+        if (deployment != null) {
+            sb.append(io.fabric8.kubernetes.client.utils.Serialization.asYaml(deployment));
+        }
+
+        var configMap = kubernetesClient.configMaps().inNamespace(namespace).withName(name + "-config").get();
+        if (configMap != null) {
+            sb.append("---\n").append(io.fabric8.kubernetes.client.utils.Serialization.asYaml(configMap));
+        }
+
+        var secret = kubernetesClient.secrets().inNamespace(namespace).withName(name + "-secret").get();
+        if (secret != null) {
+            sb.append("---\n").append(io.fabric8.kubernetes.client.utils.Serialization.asYaml(secret));
+        }
+
+        var service = kubernetesClient.services().inNamespace(namespace).withName(name).get();
+        if (service != null) {
+            sb.append("---\n").append(io.fabric8.kubernetes.client.utils.Serialization.asYaml(service));
+        }
+
+        var ingress = kubernetesClient.network().v1().ingresses().inNamespace(namespace).withName(name).get();
+        if (ingress != null) {
+            sb.append("---\n").append(io.fabric8.kubernetes.client.utils.Serialization.asYaml(ingress));
+        }
+
+        var hpa = kubernetesClient.autoscaling().v2().horizontalPodAutoscalers().inNamespace(namespace).withName(name).get();
+        if (hpa != null) {
+            sb.append("---\n").append(io.fabric8.kubernetes.client.utils.Serialization.asYaml(hpa));
+        }
+
+        if (sb.length() == 0) {
+            throw new ApplicationNotFoundException(name, namespace);
+        }
+
+        return sb.toString();
+    }
+    
     public String getApplicationLogs(String namespace, String appName, int tailLines) {
         PodList pods = kubernetesClient.pods().inNamespace(namespace).withLabel("app", appName).list();
         if (pods.getItems().isEmpty()) {
