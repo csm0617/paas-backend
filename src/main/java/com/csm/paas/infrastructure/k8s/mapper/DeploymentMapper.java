@@ -1,11 +1,18 @@
 package com.csm.paas.infrastructure.k8s.mapper;
 
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.csm.paas.domain.application.*;
+import io.fabric8.kubernetes.api.model.Affinity;
 import io.fabric8.kubernetes.api.model.Container;
 import io.fabric8.kubernetes.api.model.ContainerBuilder;
 import io.fabric8.kubernetes.api.model.ContainerPortBuilder;
 import io.fabric8.kubernetes.api.model.EnvVar;
+import io.fabric8.kubernetes.api.model.PodSpecBuilder;
+import io.fabric8.kubernetes.api.model.Quantity;
+import io.fabric8.kubernetes.api.model.ResourceRequirementsBuilder;
+import io.fabric8.kubernetes.api.model.Toleration;
 import io.fabric8.kubernetes.api.model.apps.Deployment;
 import io.fabric8.kubernetes.api.model.apps.DeploymentBuilder;
 import org.springframework.stereotype.Component;
@@ -23,6 +30,12 @@ public class DeploymentMapper {
     private static final String VALUE_MANAGED_BY = "paas-platform";
     private static final String LABEL_APP = "app";
     private static final String ANNOTATION_MAX_REPLICAS = "paas.deployment.maxReplicas";
+
+    private final ObjectMapper objectMapper;
+
+    public DeploymentMapper(ObjectMapper objectMapper) {
+        this.objectMapper = objectMapper;
+    }
 
     public Deployment toK8sDeployment(ApplicationDeployment domain) {
         Map<String, String> labels = new HashMap<>();
@@ -42,6 +55,36 @@ public class DeploymentMapper {
                 .withImage(domain.container().image())
                 .withPorts(new ContainerPortBuilder().withContainerPort(domain.container().port()).build())
                 .withEnv(envVars);
+
+        ResourcesSpec resources = domain.container().resources();
+        if (resources != null) {
+            Map<String, Quantity> requests = new HashMap<>();
+            Map<String, Quantity> limits = new HashMap<>();
+
+            if (resources.requestsCpu() != null && !resources.requestsCpu().isBlank()) {
+                requests.put("cpu", new Quantity(resources.requestsCpu()));
+            }
+            if (resources.requestsMemory() != null && !resources.requestsMemory().isBlank()) {
+                requests.put("memory", new Quantity(resources.requestsMemory()));
+            }
+            if (resources.limitsCpu() != null && !resources.limitsCpu().isBlank()) {
+                limits.put("cpu", new Quantity(resources.limitsCpu()));
+            }
+            if (resources.limitsMemory() != null && !resources.limitsMemory().isBlank()) {
+                limits.put("memory", new Quantity(resources.limitsMemory()));
+            }
+
+            if (!requests.isEmpty() || !limits.isEmpty()) {
+                ResourceRequirementsBuilder requirementsBuilder = new ResourceRequirementsBuilder();
+                if (!requests.isEmpty()) {
+                    requirementsBuilder.withRequests(requests);
+                }
+                if (!limits.isEmpty()) {
+                    requirementsBuilder.withLimits(limits);
+                }
+                containerBuilder.withResources(requirementsBuilder.build());
+            }
+        }
 
         if (domain.container().livenessProbe() != null) {
             containerBuilder.withNewLivenessProbe()
@@ -65,6 +108,27 @@ public class DeploymentMapper {
         }
 
         Container container = containerBuilder.build();
+        PodSpecBuilder podSpecBuilder = new PodSpecBuilder().withContainers(container);
+
+        if (domain.scheduling() != null) {
+            podSpecBuilder.withNodeSelector(domain.scheduling().nodeSelector());
+
+            if (domain.scheduling().affinityJson() != null && !domain.scheduling().affinityJson().isBlank()) {
+                try {
+                    podSpecBuilder.withAffinity(objectMapper.readValue(domain.scheduling().affinityJson(), Affinity.class));
+                } catch (Exception e) {
+                    throw new IllegalArgumentException("Invalid affinityJson", e);
+                }
+            }
+            if (domain.scheduling().tolerationsJson() != null && !domain.scheduling().tolerationsJson().isBlank()) {
+                try {
+                    List<Toleration> tolerations = objectMapper.readValue(domain.scheduling().tolerationsJson(), new TypeReference<List<Toleration>>() {});
+                    podSpecBuilder.withTolerations(tolerations);
+                } catch (Exception e) {
+                    throw new IllegalArgumentException("Invalid tolerationsJson", e);
+                }
+            }
+        }
 
         return new DeploymentBuilder()
                 .withNewMetadata()
@@ -82,9 +146,7 @@ public class DeploymentMapper {
                 .withNewMetadata()
                 .withLabels(labels)
                 .endMetadata()
-                .withNewSpec()
-                .withContainers(container)
-                .endSpec()
+                .withSpec(podSpecBuilder.build())
                 .endTemplate()
                 .endSpec()
                 .build();

@@ -3,12 +3,21 @@ package com.csm.paas.infrastructure.k8s.repository;
 import com.csm.paas.application.dto.CreateDeploymentCommand;
 import com.csm.paas.domain.deployment.K8sDeployment;
 import com.csm.paas.domain.deployment.DeploymentRepository;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.fabric8.kubernetes.api.model.Affinity;
+import io.fabric8.kubernetes.api.model.Container;
 import io.fabric8.kubernetes.api.model.ContainerBuilder;
+import io.fabric8.kubernetes.api.model.PodSpecBuilder;
+import io.fabric8.kubernetes.api.model.Quantity;
+import io.fabric8.kubernetes.api.model.ResourceRequirementsBuilder;
+import io.fabric8.kubernetes.api.model.Toleration;
 import io.fabric8.kubernetes.api.model.apps.Deployment;
 import io.fabric8.kubernetes.api.model.apps.DeploymentBuilder;
 import io.fabric8.kubernetes.client.KubernetesClient;
 import org.springframework.stereotype.Repository;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -17,9 +26,11 @@ import java.util.stream.Collectors;
 public class K8sDeploymentRepositoryImpl implements DeploymentRepository {
 
     private final KubernetesClient kubernetesClient;
+    private final ObjectMapper objectMapper;
 
-    public K8sDeploymentRepositoryImpl(KubernetesClient kubernetesClient) {
+    public K8sDeploymentRepositoryImpl(KubernetesClient kubernetesClient, ObjectMapper objectMapper) {
         this.kubernetesClient = kubernetesClient;
+        this.objectMapper = objectMapper;
     }
 
     @Override
@@ -40,6 +51,57 @@ public class K8sDeploymentRepositoryImpl implements DeploymentRepository {
 
     @Override
     public K8sDeployment create(String namespace, CreateDeploymentCommand command) {
+        ContainerBuilder containerBuilder = new ContainerBuilder()
+                .withName(command.name())
+                .withImage(command.image())
+                .addNewPort().withContainerPort(command.port()).endPort();
+
+        Map<String, Quantity> requests = new HashMap<>();
+        Map<String, Quantity> limits = new HashMap<>();
+
+        if (command.requestsCpu() != null && !command.requestsCpu().isBlank()) {
+            requests.put("cpu", new Quantity(command.requestsCpu()));
+        }
+        if (command.requestsMemory() != null && !command.requestsMemory().isBlank()) {
+            requests.put("memory", new Quantity(command.requestsMemory()));
+        }
+        if (command.limitsCpu() != null && !command.limitsCpu().isBlank()) {
+            limits.put("cpu", new Quantity(command.limitsCpu()));
+        }
+        if (command.limitsMemory() != null && !command.limitsMemory().isBlank()) {
+            limits.put("memory", new Quantity(command.limitsMemory()));
+        }
+        if (!requests.isEmpty() || !limits.isEmpty()) {
+            ResourceRequirementsBuilder requirementsBuilder = new ResourceRequirementsBuilder();
+            if (!requests.isEmpty()) {
+                requirementsBuilder.withRequests(requests);
+            }
+            if (!limits.isEmpty()) {
+                requirementsBuilder.withLimits(limits);
+            }
+            containerBuilder.withResources(requirementsBuilder.build());
+        }
+
+        Container container = containerBuilder.build();
+        PodSpecBuilder podSpecBuilder = new PodSpecBuilder().withContainers(container);
+        podSpecBuilder.withNodeSelector(command.nodeSelector() != null ? command.nodeSelector() : Map.of());
+
+        if (command.affinityJson() != null && !command.affinityJson().isBlank()) {
+            try {
+                podSpecBuilder.withAffinity(objectMapper.readValue(command.affinityJson(), Affinity.class));
+            } catch (Exception e) {
+                throw new IllegalArgumentException("Invalid affinityJson", e);
+            }
+        }
+        if (command.tolerationsJson() != null && !command.tolerationsJson().isBlank()) {
+            try {
+                List<Toleration> tolerations = objectMapper.readValue(command.tolerationsJson(), new TypeReference<List<Toleration>>() {});
+                podSpecBuilder.withTolerations(tolerations);
+            } catch (Exception e) {
+                throw new IllegalArgumentException("Invalid tolerationsJson", e);
+            }
+        }
+
         Deployment deployment = new DeploymentBuilder()
                 .withNewMetadata()
                 .withName(command.name())
@@ -51,13 +113,7 @@ public class K8sDeploymentRepositoryImpl implements DeploymentRepository {
                 .withNewSelector().withMatchLabels(Map.of("app", command.name())).endSelector()
                 .withNewTemplate()
                 .withNewMetadata().withLabels(Map.of("app", command.name())).endMetadata()
-                .withNewSpec()
-                .withContainers(new ContainerBuilder()
-                        .withName(command.name())
-                        .withImage(command.image())
-                        .addNewPort().withContainerPort(command.port()).endPort()
-                        .build())
-                .endSpec()
+                .withSpec(podSpecBuilder.build())
                 .endTemplate()
                 .endSpec()
                 .build();

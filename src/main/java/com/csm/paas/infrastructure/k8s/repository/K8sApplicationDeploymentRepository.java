@@ -12,6 +12,7 @@ import io.fabric8.kubernetes.client.KubernetesClient;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
@@ -32,6 +33,7 @@ public class K8sApplicationDeploymentRepository implements com.csm.paas.domain.a
         
         String configMapName = deployment.name() + "-config";
         String secretName = deployment.name() + "-secret";
+        Map<String, String> labels = Map.of("app", deployment.name());
         
         // 1. Create/Update ConfigMap
         if (deployment.config() != null && deployment.config().configs() != null && !deployment.config().configs().isEmpty()) {
@@ -39,6 +41,7 @@ public class K8sApplicationDeploymentRepository implements com.csm.paas.domain.a
                     .withNewMetadata()
                     .withName(configMapName)
                     .withNamespace(deployment.namespace())
+                    .withLabels(labels)
                     .endMetadata()
                     .withData(deployment.config().configs())
                     .build();
@@ -67,6 +70,7 @@ public class K8sApplicationDeploymentRepository implements com.csm.paas.domain.a
                     .withNewMetadata()
                     .withName(secretName)
                     .withNamespace(deployment.namespace())
+                    .withLabels(labels)
                     .endMetadata()
                     .withData(encodedSecrets)
                     .build();
@@ -98,6 +102,7 @@ public class K8sApplicationDeploymentRepository implements com.csm.paas.domain.a
                     .withNewMetadata()
                     .withName(deployment.name())
                     .withNamespace(deployment.namespace())
+                    .withLabels(labels)
                     .endMetadata()
                     .withNewSpec()
                     .withType(svcType)
@@ -117,6 +122,7 @@ public class K8sApplicationDeploymentRepository implements com.csm.paas.domain.a
                         .withNewMetadata()
                         .withName(deployment.name())
                         .withNamespace(deployment.namespace())
+                        .withLabels(labels)
                         .endMetadata()
                         .withNewSpec()
                         .addNewRule()
@@ -154,6 +160,7 @@ public class K8sApplicationDeploymentRepository implements com.csm.paas.domain.a
                     .withNewMetadata()
                     .withName(deployment.name() + "-hpa")
                     .withNamespace(deployment.namespace())
+                    .withLabels(labels)
                     .endMetadata()
                     .withNewSpec()
                     .withNewScaleTargetRef()

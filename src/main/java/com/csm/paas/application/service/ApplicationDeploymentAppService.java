@@ -6,6 +6,8 @@ import com.csm.paas.domain.application.ConfigSpec;
 import com.csm.paas.domain.application.ContainerSpec;
 import com.csm.paas.domain.application.DeploymentId;
 import com.csm.paas.domain.application.ProbeSpec;
+import com.csm.paas.domain.application.ResourcesSpec;
+import com.csm.paas.domain.application.SchedulingSpec;
 import com.csm.paas.domain.application.ScalingPolicy;
 import io.fabric8.kubernetes.api.model.Pod;
 import io.fabric8.kubernetes.api.model.PodList;
@@ -29,29 +31,23 @@ public class ApplicationDeploymentAppService {
         this.kubernetesClient = kubernetesClient;
     }
 
-    public record DeployCommand(
-            String name,
-            String namespace,
-            String image,
-            int port,
-            int replicas,
-            int maxReplicas,
-            Map<String, String> env,
-            Map<String, String> configs,
-            Map<String, String> secrets,
-            ProbeSpec livenessProbe,
-            ProbeSpec readinessProbe,
-            Integer targetCpuUtilization,
-            Integer targetMemoryUtilization,
-            Boolean enableService,
-            String serviceType,
-            Boolean enableIngress,
-            String ingressDomain
-    ) {}
-
     public DeploymentId deploy(DeployCommand command) {
         logger.info("Deploying application '{}' in namespace '{}' with image '{}'", command.name(), command.namespace(), command.image());
-        ContainerSpec containerSpec = new ContainerSpec(command.image(), command.port(), command.env(), command.livenessProbe(), command.readinessProbe());
+        ResourcesSpec resourcesSpec = new ResourcesSpec(
+                command.requestsCpu(),
+                command.requestsMemory(),
+                command.limitsCpu(),
+                command.limitsMemory()
+        );
+        SchedulingSpec schedulingSpec = new SchedulingSpec(command.nodeSelector(), command.affinityJson(), command.tolerationsJson());
+        ContainerSpec containerSpec = new ContainerSpec(
+                command.image(),
+                command.port(),
+                command.env(),
+                command.livenessProbe(),
+                command.readinessProbe(),
+                resourcesSpec
+        );
         ScalingPolicy scalingPolicy = new ScalingPolicy(command.replicas(), command.maxReplicas(), command.targetCpuUtilization(), command.targetMemoryUtilization());
         ConfigSpec configSpec = new ConfigSpec(command.configs(), command.secrets());
         com.csm.paas.domain.application.NetworkSpec networkSpec = new com.csm.paas.domain.application.NetworkSpec(
@@ -67,7 +63,8 @@ public class ApplicationDeploymentAppService {
                 containerSpec,
                 scalingPolicy,
                 configSpec,
-                networkSpec
+                networkSpec,
+                schedulingSpec
         );
         
         repository.save(deployment);

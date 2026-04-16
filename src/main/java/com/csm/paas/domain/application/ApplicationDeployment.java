@@ -1,5 +1,7 @@
 package com.csm.paas.domain.application;
 
+import java.util.Map;
+
 public class    ApplicationDeployment {
 
     private final DeploymentId id;
@@ -9,9 +11,10 @@ public class    ApplicationDeployment {
     private ScalingPolicy scaling;
     private ConfigSpec config;
     private NetworkSpec network;
+    private SchedulingSpec scheduling;
     private DeploymentStatus status;
 
-    private ApplicationDeployment(DeploymentId id, String name, String namespace, ContainerSpec container, ScalingPolicy scaling, ConfigSpec config, NetworkSpec network, DeploymentStatus status) {
+    private ApplicationDeployment(DeploymentId id, String name, String namespace, ContainerSpec container, ScalingPolicy scaling, ConfigSpec config, NetworkSpec network, SchedulingSpec scheduling, DeploymentStatus status) {
         this.id = id;
         this.name = name;
         this.namespace = namespace;
@@ -19,39 +22,44 @@ public class    ApplicationDeployment {
         this.scaling = scaling;
         this.config = config != null ? config : new ConfigSpec(null, null);
         this.network = network != null ? network : new NetworkSpec(false, "ClusterIP", false, null);
+        this.scheduling = scheduling != null ? scheduling : new SchedulingSpec(Map.of(), null, null);
         this.status = status;
     }
 
-    public static ApplicationDeployment create(String name, String namespace, ContainerSpec container, ScalingPolicy scaling, ConfigSpec config, NetworkSpec network) {
+    public static ApplicationDeployment create(String name, String namespace, ContainerSpec container, ScalingPolicy scaling, ConfigSpec config, NetworkSpec network, SchedulingSpec scheduling) {
         if (name == null || name.trim().isEmpty()) {
             throw new IllegalArgumentException("Deployment name cannot be null or empty");
         }
         if (namespace == null || namespace.trim().isEmpty()) {
             throw new IllegalArgumentException("Namespace cannot be null or empty");
         }
-        return new ApplicationDeployment(DeploymentId.generate(), name, namespace, container, scaling, config, network, DeploymentStatus.PENDING);
+        return new ApplicationDeployment(DeploymentId.generate(), name, namespace, container, scaling, config, network, scheduling, DeploymentStatus.PENDING);
+    }
+
+    public static ApplicationDeployment create(String name, String namespace, ContainerSpec container, ScalingPolicy scaling, ConfigSpec config, NetworkSpec network) {
+        return create(name, namespace, container, scaling, config, network, new SchedulingSpec(Map.of(), null, null));
     }
     
-    // Legacy create
     public static ApplicationDeployment create(String name, String namespace, ContainerSpec container, ScalingPolicy scaling, ConfigSpec config) {
         return create(name, namespace, container, scaling, config, new NetworkSpec(false, "ClusterIP", false, null));
     }
 
-    // Legacy create without ConfigSpec and NetworkSpec
     public static ApplicationDeployment create(String name, String namespace, ContainerSpec container, ScalingPolicy scaling) {
         return create(name, namespace, container, scaling, new ConfigSpec(null, null), new NetworkSpec(false, "ClusterIP", false, null));
     }
 
+    public static ApplicationDeployment restore(DeploymentId id, String name, String namespace, ContainerSpec container, ScalingPolicy scaling, ConfigSpec config, NetworkSpec network, SchedulingSpec scheduling, DeploymentStatus status) {
+        return new ApplicationDeployment(id, name, namespace, container, scaling, config, network, scheduling, status);
+    }
+
     public static ApplicationDeployment restore(DeploymentId id, String name, String namespace, ContainerSpec container, ScalingPolicy scaling, ConfigSpec config, NetworkSpec network, DeploymentStatus status) {
-        return new ApplicationDeployment(id, name, namespace, container, scaling, config, network, status);
+        return restore(id, name, namespace, container, scaling, config, network, new SchedulingSpec(Map.of(), null, null), status);
     }
     
-    // Legacy restore
     public static ApplicationDeployment restore(DeploymentId id, String name, String namespace, ContainerSpec container, ScalingPolicy scaling, ConfigSpec config, DeploymentStatus status) {
         return restore(id, name, namespace, container, scaling, config, new NetworkSpec(false, "ClusterIP", false, null), status);
     }
     
-    // Legacy restore without ConfigSpec
     public static ApplicationDeployment restore(DeploymentId id, String name, String namespace, ContainerSpec container, ScalingPolicy scaling, DeploymentStatus status) {
         return restore(id, name, namespace, container, scaling, new ConfigSpec(null, null), new NetworkSpec(false, "ClusterIP", false, null), status);
     }
@@ -61,7 +69,14 @@ public class    ApplicationDeployment {
     }
 
     public void updateImage(String newImage) {
-        this.container = new ContainerSpec(newImage, this.container.port(), this.container.envVars());
+        this.container = new ContainerSpec(
+                newImage,
+                this.container.port(),
+                this.container.envVars(),
+                this.container.livenessProbe(),
+                this.container.readinessProbe(),
+                this.container.resources()
+        );
     }
 
     public void markAsDeployed() {
@@ -98,6 +113,10 @@ public class    ApplicationDeployment {
 
     public NetworkSpec network() {
         return network;
+    }
+
+    public SchedulingSpec scheduling() {
+        return scheduling;
     }
 
     public void stop() {

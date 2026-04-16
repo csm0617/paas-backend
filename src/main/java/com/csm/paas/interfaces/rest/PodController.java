@@ -1,7 +1,7 @@
 package com.csm.paas.interfaces.rest;
 
 import com.csm.paas.application.service.PodAppService;
-import com.csm.paas.domain.pod.Pod;
+import com.csm.paas.domain.pod.K8sPod;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.web.bind.annotation.*;
 
@@ -18,19 +18,17 @@ public class PodController {
     }
 
     @GetMapping
-    public Result<List<Pod>> listPods(
+    public Result<List<K8sPod>> listPods(
             @PathVariable String namespace,
             @RequestParam(required = false) java.util.Map<String, String> labels
     ) {
-        // Since Spring Boot maps all query params to the Map when using @RequestParam Map<String, String>,
-        // we might want to filter out framework/unrelated query params if needed, but for now we pass it directly.
-        List<Pod> pods = podAppService.listPods(namespace, labels);
+        List<K8sPod> pods = podAppService.listPods(namespace, labels);
         return Result.success(pods);
     }
 
     @GetMapping("/{name}")
-    public Result<Pod> getPod(@PathVariable String namespace, @PathVariable String name) {
-        Pod pod = podAppService.getPod(namespace, name);
+    public Result<K8sPod> getPod(@PathVariable String namespace, @PathVariable String name) {
+        K8sPod pod = podAppService.getPod(namespace, name);
         return Result.success(pod);
     }
 

@@ -2,6 +2,7 @@ package com.csm.paas.interfaces.rest;
 
 
 import com.csm.paas.application.service.ApplicationDeploymentAppService;
+import com.csm.paas.application.service.DeployCommand;
 import com.csm.paas.domain.application.ApplicationDeployment;
 import com.csm.paas.domain.application.ApplicationDeploymentRepository;
 import com.csm.paas.domain.application.DeploymentId;
@@ -27,7 +28,7 @@ public class ApplicationController {
     }
 
     @PostMapping("/deployments")
-    public Result<DeploymentId> deploy(@Valid @RequestBody ApplicationDeploymentAppService.DeployCommand command) {
+    public Result<DeploymentId> deploy(@Valid @RequestBody DeployCommand command) {
         DeploymentId id = appService.deploy(command);
         return Result.success(id);
     }

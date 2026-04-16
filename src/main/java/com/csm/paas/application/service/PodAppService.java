@@ -1,6 +1,6 @@
 package com.csm.paas.application.service;
 
-import com.csm.paas.domain.pod.Pod;
+import com.csm.paas.domain.pod.K8sPod;
 import com.csm.paas.domain.pod.PodRepository;
 import org.springframework.stereotype.Service;
 
@@ -15,14 +15,14 @@ public class PodAppService {
         this.podRepository = podRepository;
     }
 
-    public List<Pod> listPods(String namespace, java.util.Map<String, String> labels) {
+    public List<K8sPod> listPods(String namespace, java.util.Map<String, String> labels) {
         if (labels != null && !labels.isEmpty()) {
             return podRepository.findByNamespaceAndLabel(namespace, labels);
         }
         return podRepository.findByNamespace(namespace);
     }
 
-    public Pod getPod(String namespace, String name) {
+    public K8sPod getPod(String namespace, String name) {
         return podRepository.findByNameAndNamespace(name, namespace)
                 .orElseThrow(() -> new PodNotFoundException("Pod not found: " + name + " in namespace " + namespace));
     }
