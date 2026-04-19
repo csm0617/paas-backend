@@ -15,6 +15,8 @@ public record DeployCommand(
         Map<String, String> env,
         Map<String, String> configs,
         Map<String, String> secrets,
+        List<com.csm.paas.domain.application.ConfigMount> configMounts,
+        List<com.csm.paas.domain.application.SecretMount> secretMounts,
         ProbeSpec livenessProbe,
         ProbeSpec readinessProbe,
         String requestsCpu,

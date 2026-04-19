@@ -63,7 +63,12 @@ public class ApplicationDeploymentAppService {
                 resourcesSpec
         );
         ScalingPolicy scalingPolicy = new ScalingPolicy(command.replicas(), command.maxReplicas(), command.targetCpuUtilization(), command.targetMemoryUtilization());
-        ConfigSpec configSpec = new ConfigSpec(command.configs(), command.secrets());
+        ConfigSpec configSpec = new ConfigSpec(
+                command.configs(), 
+                command.secrets(),
+                command.configMounts(),
+                command.secretMounts()
+        );
         com.csm.paas.domain.application.NetworkSpec networkSpec = new com.csm.paas.domain.application.NetworkSpec(
                 command.enableService(),
                 command.serviceType(),

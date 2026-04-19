@@ -32,7 +32,7 @@ public class ApplicationDeployment {
         this.namespace = namespace;
         this.container = container;
         this.scaling = scaling;
-        this.config = config != null ? config : new ConfigSpec(null, null);
+        this.config = config != null ? config : new ConfigSpec(null, null, null, null);
         this.network = network != null ? network : new NetworkSpec(false, "ClusterIP", false, null);
         this.scheduling = scheduling != null ? scheduling : new SchedulingSpec(Map.of(), null, null);
         this.status = status != null ? status : DeploymentStatus.PENDING;
@@ -51,7 +51,7 @@ public class ApplicationDeployment {
     }
 
     public static ApplicationDeployment create(String name, String namespace, ContainerSpec container, ScalingPolicy scaling) {
-        return create(name, namespace, container, scaling, new ConfigSpec(null, null), new NetworkSpec(false, "ClusterIP", false, null));
+        return create(name, namespace, container, scaling, new ConfigSpec(null, null, null, null), new NetworkSpec(false, "ClusterIP", false, null));
     }
 
     public static ApplicationDeployment restore(DeploymentId id, String name, String namespace, ContainerSpec container, ScalingPolicy scaling, ConfigSpec config, NetworkSpec network, SchedulingSpec scheduling, DeploymentStatus status) {
@@ -67,7 +67,7 @@ public class ApplicationDeployment {
     }
     
     public static ApplicationDeployment restore(DeploymentId id, String name, String namespace, ContainerSpec container, ScalingPolicy scaling, DeploymentStatus status) {
-        return restore(id, name, namespace, container, scaling, new ConfigSpec(null, null), new NetworkSpec(false, "ClusterIP", false, null), status);
+        return restore(id, name, namespace, container, scaling, new ConfigSpec(null, null, null, null), new NetworkSpec(false, "ClusterIP", false, null), status);
     }
 
     public void scaleTo(int replicas) {

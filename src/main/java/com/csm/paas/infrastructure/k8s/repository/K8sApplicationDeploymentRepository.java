@@ -87,6 +87,80 @@ public class K8sApplicationDeploymentRepository implements com.csm.paas.domain.a
                     .build());
         }
 
+        io.fabric8.kubernetes.api.model.PodSpec podSpec = k8sDeployment.getSpec().getTemplate().getSpec();
+        io.fabric8.kubernetes.api.model.Container mainContainer = podSpec.getContainers().get(0);
+        
+        if (podSpec.getVolumes() == null) {
+            podSpec.setVolumes(new java.util.ArrayList<>());
+        }
+        if (mainContainer.getVolumeMounts() == null) {
+            mainContainer.setVolumeMounts(new java.util.ArrayList<>());
+        }
+        
+        // 2.1 Add ConfigMounts
+        if (deployment.config() != null && deployment.config().configMounts() != null) {
+            int i = 0;
+            for (com.csm.paas.domain.application.ConfigMount cm : deployment.config().configMounts()) {
+                String volName = "config-vol-" + i++;
+                
+                io.fabric8.kubernetes.api.model.ConfigMapVolumeSourceBuilder cmVolBuilder = new io.fabric8.kubernetes.api.model.ConfigMapVolumeSourceBuilder()
+                        .withName(cm.configMapName());
+                if (cm.defaultMode() != null) {
+                    cmVolBuilder.withDefaultMode(cm.defaultMode());
+                }
+                if (cm.subPath() && cm.key() != null && !cm.key().isBlank()) {
+                    cmVolBuilder.withItems(new io.fabric8.kubernetes.api.model.KeyToPathBuilder().withKey(cm.key()).withPath(cm.key()).build());
+                }
+                
+                podSpec.getVolumes().add(new io.fabric8.kubernetes.api.model.VolumeBuilder()
+                        .withName(volName)
+                        .withConfigMap(cmVolBuilder.build())
+                        .build());
+                        
+                io.fabric8.kubernetes.api.model.VolumeMountBuilder vmBuilder = new io.fabric8.kubernetes.api.model.VolumeMountBuilder()
+                        .withName(volName)
+                        .withMountPath(cm.mountPath());
+                        
+                if (cm.subPath() && cm.key() != null && !cm.key().isBlank()) {
+                    vmBuilder.withSubPath(cm.key());
+                }
+                
+                mainContainer.getVolumeMounts().add(vmBuilder.build());
+            }
+        }
+        
+        // 2.2 Add SecretMounts
+        if (deployment.config() != null && deployment.config().secretMounts() != null) {
+            int i = 0;
+            for (com.csm.paas.domain.application.SecretMount sm : deployment.config().secretMounts()) {
+                String volName = "secret-vol-" + i++;
+                
+                io.fabric8.kubernetes.api.model.SecretVolumeSourceBuilder sVolBuilder = new io.fabric8.kubernetes.api.model.SecretVolumeSourceBuilder()
+                        .withSecretName(sm.secretName());
+                if (sm.defaultMode() != null) {
+                    sVolBuilder.withDefaultMode(sm.defaultMode());
+                }
+                if (sm.subPath() && sm.key() != null && !sm.key().isBlank()) {
+                    sVolBuilder.withItems(new io.fabric8.kubernetes.api.model.KeyToPathBuilder().withKey(sm.key()).withPath(sm.key()).build());
+                }
+                
+                podSpec.getVolumes().add(new io.fabric8.kubernetes.api.model.VolumeBuilder()
+                        .withName(volName)
+                        .withSecret(sVolBuilder.build())
+                        .build());
+                        
+                io.fabric8.kubernetes.api.model.VolumeMountBuilder vmBuilder = new io.fabric8.kubernetes.api.model.VolumeMountBuilder()
+                        .withName(volName)
+                        .withMountPath(sm.mountPath());
+                        
+                if (sm.subPath() && sm.key() != null && !sm.key().isBlank()) {
+                    vmBuilder.withSubPath(sm.key());
+                }
+                
+                mainContainer.getVolumeMounts().add(vmBuilder.build());
+            }
+        }
+
         // Deploy K8s Deployment
         client.apps().deployments()
                 .inNamespace(deployment.namespace())
