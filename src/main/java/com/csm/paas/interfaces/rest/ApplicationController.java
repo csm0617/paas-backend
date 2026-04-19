@@ -1,10 +1,10 @@
 package com.csm.paas.interfaces.rest;
 
 
-import com.csm.paas.application.service.ApplicationDeploymentAppService;
+import com.csm.paas.application.service.ApplicationAppService;
 import com.csm.paas.application.service.DeployCommand;
-import com.csm.paas.domain.application.ApplicationDeployment;
-import com.csm.paas.domain.application.ApplicationDeploymentRepository;
+import com.csm.paas.domain.application.Application;
+import com.csm.paas.domain.application.ApplicationRepository;
 import com.csm.paas.domain.application.DeploymentId;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -19,10 +19,10 @@ import java.util.stream.Collectors;
 @RequestMapping("/api/v1/applications")
 public class ApplicationController {
 
-    private final ApplicationDeploymentAppService appService;
-    private final ApplicationDeploymentRepository repository;
+    private final ApplicationAppService appService;
+    private final ApplicationRepository repository;
 
-    public ApplicationController(ApplicationDeploymentAppService appService, ApplicationDeploymentRepository repository) {
+    public ApplicationController(ApplicationAppService appService, ApplicationRepository repository) {
         this.appService = appService;
         this.repository = repository;
     }
@@ -39,9 +39,21 @@ public class ApplicationController {
         return Result.success();
     }
 
+    @PutMapping("/deployments/{namespace}/{name}/{serviceName}/{workloadName}/scale")
+    public Result<Void> scaleWorkload(@PathVariable String namespace, @PathVariable String name, @PathVariable String serviceName, @PathVariable String workloadName, @RequestParam int replicas) {
+        appService.scaleWorkload(namespace, name, serviceName, workloadName, replicas);
+        return Result.success();
+    }
+
     @PutMapping("/deployments/{namespace}/{name}/image")
     public Result<Void> updateImage(@PathVariable String namespace, @PathVariable String name, @RequestParam String image) {
         appService.updateImage(namespace, name, image);
+        return Result.success();
+    }
+
+    @PutMapping("/deployments/{namespace}/{name}/{serviceName}/{workloadName}/image")
+    public Result<Void> updateWorkloadImage(@PathVariable String namespace, @PathVariable String name, @PathVariable String serviceName, @PathVariable String workloadName, @RequestParam String image) {
+        appService.updateWorkloadImage(namespace, name, serviceName, workloadName, image);
         return Result.success();
     }
 
@@ -69,23 +81,42 @@ public class ApplicationController {
         return Result.success();
     }
 
+    @PostMapping("/deployments/{namespace}/{name}/{serviceName}/{workloadName}/restart")
+    public Result<Void> restartWorkload(@PathVariable String namespace, @PathVariable String name, @PathVariable String serviceName, @PathVariable String workloadName) {
+        appService.restartWorkload(namespace, name, serviceName, workloadName);
+        return Result.success();
+    }
+
     @PostMapping("/deployments/{namespace}/{name}/rollback")
     public Result<Void> rollback(@PathVariable String namespace, @PathVariable String name) {
         appService.rollback(namespace, name);
         return Result.success();
     }
 
+    @PostMapping("/deployments/{namespace}/{name}/{serviceName}/{workloadName}/rollback")
+    public Result<Void> rollbackWorkload(@PathVariable String namespace, @PathVariable String name, @PathVariable String serviceName, @PathVariable String workloadName) {
+        appService.rollbackWorkload(namespace, name, serviceName, workloadName);
+        return Result.success();
+    }
+
     @GetMapping("/deployments/{namespace}")
     public Result<List<Map<String, Object>>> list(@PathVariable String namespace) {
-        List<ApplicationDeployment> deployments = repository.findByNamespace(namespace);
+        List<Application> deployments = repository.findByNamespace(namespace);
         List<Map<String, Object>> result = deployments.stream().map(d -> {
             Map<String, Object> item = new HashMap<>();
-            item.put("id", d.id().value());
+            item.put("id", "legacy-id"); // Application doesn't have id anymore, using placeholder
             item.put("name", d.name());
             item.put("namespace", d.namespace());
-            item.put("image", d.container().image());
-            item.put("replicas", d.scaling().minReplicas());
-            item.put("status", d.status().name());
+            item.put("services", d.services()); // Return full services tree
+            // Legacy fallback fields for UI compatibility
+            if (!d.services().isEmpty()) {
+                var svc = d.services().get(0);
+                if (!svc.containers().isEmpty()) {
+                    item.put("image", svc.containers().get(0).image());
+                }
+                item.put("replicas", svc.scaling().minReplicas());
+                item.put("status", svc.status().name());
+            }
             return item;
         }).collect(Collectors.toList());
         return Result.success(result);
@@ -95,6 +126,11 @@ public class ApplicationController {
     public Result<String> getYaml(@PathVariable String namespace, @PathVariable String name) {
         String yaml = appService.getApplicationYaml(namespace, name);
         return Result.success(yaml);
+    }
+
+    @GetMapping("/deployments/{namespace}/{name}/{serviceName}/{workloadName}/yaml")
+    public Result<String> getWorkloadYaml(@PathVariable String namespace, @PathVariable String name, @PathVariable String serviceName, @PathVariable String workloadName) {
+        return Result.success(appService.getWorkloadYaml(namespace, name, serviceName, workloadName));
     }
     
     @GetMapping("/deployments/{namespace}/{name}/logs")

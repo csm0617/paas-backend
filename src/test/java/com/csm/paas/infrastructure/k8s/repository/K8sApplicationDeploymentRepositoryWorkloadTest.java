@@ -1,0 +1,63 @@
+package com.csm.paas.infrastructure.k8s.repository;
+
+import com.csm.paas.domain.application.*;
+import com.csm.paas.infrastructure.k8s.mapper.DeploymentMapper;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.fabric8.kubernetes.client.KubernetesClient;
+import io.fabric8.kubernetes.client.server.mock.EnableKubernetesMockClient;
+import io.fabric8.kubernetes.client.server.mock.KubernetesMockServer;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+@EnableKubernetesMockClient
+class K8sApplicationDeploymentRepositoryWorkloadTest {
+    private KubernetesClient client;
+    private KubernetesMockServer server;
+    private K8sApplicationDeploymentRepository repo;
+
+    @BeforeEach
+    void setUp() {
+        repo = new K8sApplicationDeploymentRepository(client, new DeploymentMapper(new ObjectMapper()));
+    }
+
+    @Test
+    void save_createsTwoWorkloadDeployments() {
+        Application app = Application.create("myapp", "default", "", List.of(
+                ApplicationService.create("users", "1.0", "", 1,
+                        new ScalingPolicy(1, 1, null, null),
+                        new NetworkSpec(false, "ClusterIP", false, null),
+                        List.of(
+                                new ContainerSpec("w1", "nginx:latest",
+                                        List.of(new ContainerPort(80, "TCP", false, null)), Map.of(),
+                                        null, null, new ResourcesSpec(null, null, null, null),
+                                        List.of(), List.of(),
+                                        2, new ScalingPolicy(2, 3, 80, 80),
+                                        new NetworkSpec(true, "ClusterIP", false, null),
+                                        new SchedulingSpec(Map.of(), "", "")),
+                                new ContainerSpec("w2", "nginx:latest",
+                                        List.of(new ContainerPort(80, "TCP", false, null)), Map.of(),
+                                        null, null, new ResourcesSpec(null, null, null, null),
+                                        List.of(), List.of(),
+                                        1, new ScalingPolicy(1, 2, 80, 80),
+                                        new NetworkSpec(true, "ClusterIP", false, null),
+                                        new SchedulingSpec(Map.of(), "", ""))
+                        ),
+                        new SchedulingSpec(Map.of(), "", ""),
+                        new ConfigSpec(Map.of(), Map.of(), null, null)
+                )
+        ));
+
+        repo.save(app);
+
+        var list = client.apps().deployments().inNamespace("default").list().getItems();
+        assertEquals(2, list.size());
+
+        assertTrue(list.stream().anyMatch(d -> d.getMetadata().getName().equals("myapp-users-w1") && d.getSpec().getReplicas() == 2));
+        assertTrue(list.stream().anyMatch(d -> d.getMetadata().getName().equals("myapp-users-w2") && d.getSpec().getReplicas() == 1));
+    }
+}
