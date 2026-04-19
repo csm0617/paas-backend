@@ -101,6 +101,9 @@ public class K8sApplicationDeploymentRepository implements com.csm.paas.domain.a
         if (deployment.config() != null && deployment.config().configMounts() != null) {
             int i = 0;
             for (com.csm.paas.domain.application.ConfigMount cm : deployment.config().configMounts()) {
+                if (cm.configMapName() == null || cm.configMapName().isBlank() || cm.mountPath() == null || cm.mountPath().isBlank()) {
+                    continue; // Skip invalid mounts
+                }
                 String volName = "config-vol-" + i++;
                 
                 io.fabric8.kubernetes.api.model.ConfigMapVolumeSourceBuilder cmVolBuilder = new io.fabric8.kubernetes.api.model.ConfigMapVolumeSourceBuilder()
@@ -133,6 +136,9 @@ public class K8sApplicationDeploymentRepository implements com.csm.paas.domain.a
         if (deployment.config() != null && deployment.config().secretMounts() != null) {
             int i = 0;
             for (com.csm.paas.domain.application.SecretMount sm : deployment.config().secretMounts()) {
+                if (sm.secretName() == null || sm.secretName().isBlank() || sm.mountPath() == null || sm.mountPath().isBlank()) {
+                    continue; // Skip invalid mounts
+                }
                 String volName = "secret-vol-" + i++;
                 
                 io.fabric8.kubernetes.api.model.SecretVolumeSourceBuilder sVolBuilder = new io.fabric8.kubernetes.api.model.SecretVolumeSourceBuilder()
