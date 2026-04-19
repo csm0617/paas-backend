@@ -38,33 +38,95 @@ public class DeploymentMapper {
         this.objectMapper = objectMapper;
     }
 
-    public Deployment toK8sDeployment(ApplicationDeployment domain) {
+    public Deployment toK8sDeployment(Application app, ApplicationService service) {
         Map<String, String> labels = new HashMap<>();
-        labels.put(LABEL_DEPLOYMENT_ID, domain.id().value());
+        labels.put("paas.csm.com/app", app.name());
+        labels.put("paas.csm.com/service", service.name());
         labels.put(LABEL_MANAGED_BY, VALUE_MANAGED_BY);
-        labels.put(LABEL_APP, domain.name());
+        labels.put(LABEL_APP, app.name());
 
         Map<String, String> annotations = new HashMap<>();
-        annotations.put(ANNOTATION_MAX_REPLICAS, String.valueOf(domain.scaling().maxReplicas()));
+        if (service.scaling() != null) {
+            annotations.put(ANNOTATION_MAX_REPLICAS, String.valueOf(service.scaling().maxReplicas()));
+        }
 
-        List<EnvVar> envVars = domain.container().envVars().entrySet().stream()
+        List<Container> k8sContainers = service.containers().stream().map(this::buildK8sContainer).collect(Collectors.toList());
+
+        PodSpecBuilder podSpecBuilder = new PodSpecBuilder().withContainers(k8sContainers);
+
+        if (service.scheduling() != null) {
+            podSpecBuilder.withNodeSelector(service.scheduling().nodeSelector());
+
+            if (service.scheduling().affinityJson() != null && !service.scheduling().affinityJson().isBlank()) {
+                try {
+                    podSpecBuilder.withAffinity(objectMapper.readValue(service.scheduling().affinityJson(), Affinity.class));
+                } catch (Exception e) {
+                    throw new IllegalArgumentException("Invalid affinityJson", e);
+                }
+            }
+            if (service.scheduling().tolerationsJson() != null && !service.scheduling().tolerationsJson().isBlank()) {
+                try {
+                    List<Toleration> tolerations = objectMapper.readValue(service.scheduling().tolerationsJson(), new TypeReference<List<Toleration>>() {});
+                    podSpecBuilder.withTolerations(tolerations);
+                } catch (Exception e) {
+                    throw new IllegalArgumentException("Invalid tolerationsJson", e);
+                }
+            }
+        }
+        
+        int minReplicas = service.scaling() != null ? service.scaling().minReplicas() : service.replicas();
+
+        return new DeploymentBuilder()
+                .withNewMetadata()
+                .withName(app.name() + "-" + service.name())
+                .withNamespace(app.namespace())
+                .withLabels(labels)
+                .withAnnotations(annotations)
+                .endMetadata()
+                .withNewSpec()
+                .withReplicas(minReplicas)
+                .withNewSelector()
+                .withMatchLabels(Map.of("paas.csm.com/app", app.name(), "paas.csm.com/service", service.name()))
+                .endSelector()
+                .withNewTemplate()
+                .withNewMetadata()
+                .withLabels(labels)
+                .endMetadata()
+                .withSpec(podSpecBuilder.build())
+                .endTemplate()
+                .endSpec()
+                .build();
+    }
+
+    
+    private Container buildK8sContainer(ContainerSpec cSpec) {
+        List<EnvVar> envVars = new java.util.ArrayList<>();
+        if (cSpec.envVars() != null) {
+            envVars = cSpec.envVars().entrySet().stream()
                 .map(e -> new EnvVar(e.getKey(), e.getValue(), null))
                 .collect(Collectors.toList());
+        }
 
-        List<io.fabric8.kubernetes.api.model.ContainerPort> k8sPorts = domain.container().ports().stream()
+        List<io.fabric8.kubernetes.api.model.ContainerPort> k8sPorts = new java.util.ArrayList<>();
+        if (cSpec.ports() != null) {
+            k8sPorts = cSpec.ports().stream()
                 .map(p -> new ContainerPortBuilder()
                         .withContainerPort(p.port())
                         .withProtocol(p.protocol())
                         .build())
                 .collect(Collectors.toList());
+        }
+
+        // container name must be stable and match UI container/workload name
+        String containerName = cSpec.name() != null ? cSpec.name().replaceAll("[^a-zA-Z0-9-]", "-").toLowerCase() : cSpec.image().replaceAll("[^a-zA-Z0-9-]", "-").toLowerCase();
 
         ContainerBuilder containerBuilder = new ContainerBuilder()
-                .withName(domain.name())
-                .withImage(domain.container().image())
+                .withName(containerName)
+                .withImage(cSpec.image())
                 .withPorts(k8sPorts)
                 .withEnv(envVars);
 
-        ResourcesSpec resources = domain.container().resources();
+        ResourcesSpec resources = cSpec.resources();
         if (resources != null) {
             Map<String, Quantity> requests = new HashMap<>();
             Map<String, Quantity> limits = new HashMap<>();
@@ -94,43 +156,60 @@ public class DeploymentMapper {
             }
         }
 
-        if (domain.container().livenessProbe() != null) {
+        if (cSpec.livenessProbe() != null) {
             containerBuilder.withNewLivenessProbe()
                 .withNewHttpGet()
-                    .withPath(domain.container().livenessProbe().path())
-                    .withNewPort(domain.container().livenessProbe().port())
+                    .withPath(cSpec.livenessProbe().path())
+                    .withNewPort(cSpec.livenessProbe().port())
                 .endHttpGet()
-                .withInitialDelaySeconds(domain.container().livenessProbe().initialDelaySeconds())
-                .withPeriodSeconds(domain.container().livenessProbe().periodSeconds())
+                .withInitialDelaySeconds(cSpec.livenessProbe().initialDelaySeconds())
+                .withPeriodSeconds(cSpec.livenessProbe().periodSeconds())
                 .endLivenessProbe();
         }
-        if (domain.container().readinessProbe() != null) {
+        if (cSpec.readinessProbe() != null) {
             containerBuilder.withNewReadinessProbe()
                 .withNewHttpGet()
-                    .withPath(domain.container().readinessProbe().path())
-                    .withNewPort(domain.container().readinessProbe().port())
+                    .withPath(cSpec.readinessProbe().path())
+                    .withNewPort(cSpec.readinessProbe().port())
                 .endHttpGet()
-                .withInitialDelaySeconds(domain.container().readinessProbe().initialDelaySeconds())
-                .withPeriodSeconds(domain.container().readinessProbe().periodSeconds())
+                .withInitialDelaySeconds(cSpec.readinessProbe().initialDelaySeconds())
+                .withPeriodSeconds(cSpec.readinessProbe().periodSeconds())
                 .endReadinessProbe();
         }
+        return containerBuilder.build();
+    }
 
-        Container container = containerBuilder.build();
-        PodSpecBuilder podSpecBuilder = new PodSpecBuilder().withContainers(container);
 
-        if (domain.scheduling() != null) {
-            podSpecBuilder.withNodeSelector(domain.scheduling().nodeSelector());
+    public Deployment toK8sWorkloadDeployment(Application app, ApplicationService service, ContainerSpec workload) {
+        Map<String, String> labels = new HashMap<>();
+        labels.put("paas.csm.com/app", app.name());
+        labels.put("paas.csm.com/service", service.name());
+        labels.put("paas.csm.com/workload", workload.name());
+        labels.put(LABEL_MANAGED_BY, VALUE_MANAGED_BY);
+        labels.put(LABEL_APP, app.name());
 
-            if (domain.scheduling().affinityJson() != null && !domain.scheduling().affinityJson().isBlank()) {
+        Map<String, String> annotations = new HashMap<>();
+        if (workload.scaling() != null) {
+            annotations.put(ANNOTATION_MAX_REPLICAS, String.valueOf(workload.scaling().maxReplicas()));
+        }
+
+        Container k8sContainer = buildK8sContainer(workload);
+        PodSpecBuilder podSpecBuilder = new PodSpecBuilder().withContainers(List.of(k8sContainer));
+
+        if (workload.scheduling() != null) {
+            if (workload.scheduling().nodeSelector() != null && !workload.scheduling().nodeSelector().isEmpty()) {
+                podSpecBuilder.withNodeSelector(workload.scheduling().nodeSelector());
+            }
+            if (workload.scheduling().affinityJson() != null && !workload.scheduling().affinityJson().isBlank()) {
                 try {
-                    podSpecBuilder.withAffinity(objectMapper.readValue(domain.scheduling().affinityJson(), Affinity.class));
+                    podSpecBuilder.withAffinity(objectMapper.readValue(workload.scheduling().affinityJson(), Affinity.class));
                 } catch (Exception e) {
                     throw new IllegalArgumentException("Invalid affinityJson", e);
                 }
             }
-            if (domain.scheduling().tolerationsJson() != null && !domain.scheduling().tolerationsJson().isBlank()) {
+            if (workload.scheduling().tolerationsJson() != null && !workload.scheduling().tolerationsJson().isBlank()) {
                 try {
-                    List<Toleration> tolerations = objectMapper.readValue(domain.scheduling().tolerationsJson(), new TypeReference<List<Toleration>>() {});
+                    List<Toleration> tolerations = objectMapper.readValue(workload.scheduling().tolerationsJson(), new TypeReference<List<Toleration>>() {});
                     podSpecBuilder.withTolerations(tolerations);
                 } catch (Exception e) {
                     throw new IllegalArgumentException("Invalid tolerationsJson", e);
@@ -138,17 +217,23 @@ public class DeploymentMapper {
             }
         }
 
+        int replicas = workload.replicas() != null ? workload.replicas() : 1;
+
         return new DeploymentBuilder()
                 .withNewMetadata()
-                .withName(domain.name())
-                .withNamespace(domain.namespace())
+                .withName(app.name() + "-" + service.name() + "-" + workload.name())
+                .withNamespace(app.namespace())
                 .withLabels(labels)
                 .withAnnotations(annotations)
                 .endMetadata()
                 .withNewSpec()
-                .withReplicas(domain.scaling().minReplicas())
+                .withReplicas(replicas)
                 .withNewSelector()
-                .withMatchLabels(Map.of(LABEL_APP, domain.name()))
+                .withMatchLabels(Map.of(
+                        "paas.csm.com/app", app.name(),
+                        "paas.csm.com/service", service.name(),
+                        "paas.csm.com/workload", workload.name()
+                ))
                 .endSelector()
                 .withNewTemplate()
                 .withNewMetadata()
@@ -160,29 +245,27 @@ public class DeploymentMapper {
                 .build();
     }
 
-    public ApplicationDeployment toDomain(Deployment k8sDeployment) {
+    public ApplicationService toApplicationService(Deployment k8sDeployment) {
         Map<String, String> labels = k8sDeployment.getMetadata().getLabels();
-        if (labels == null || !labels.containsKey(LABEL_DEPLOYMENT_ID)) {
-            throw new IllegalStateException("Deployment ID label is missing in K8s resource");
+        if (labels == null || !labels.containsKey("paas.csm.com/service")) {
+            throw new IllegalStateException("Service label is missing in K8s resource");
         }
 
-        DeploymentId id = new DeploymentId(labels.get(LABEL_DEPLOYMENT_ID));
-        String name = k8sDeployment.getMetadata().getName();
-        String namespace = k8sDeployment.getMetadata().getNamespace();
+        String serviceName = labels.get("paas.csm.com/service");
 
-        Container k8sContainer = k8sDeployment.getSpec().getTemplate().getSpec().getContainers().get(0);
-
-        List<ContainerPort> domainPorts = new java.util.ArrayList<>();
-        if (k8sContainer.getPorts() != null) {
-            domainPorts = k8sContainer.getPorts().stream()
-                    .map(p -> new ContainerPort(p.getContainerPort(), p.getProtocol() != null ? p.getProtocol() : "TCP", null))
-                    .collect(Collectors.toList());
-        }
-        Map<String, String> envVars = new HashMap<>();
-        if (k8sContainer.getEnv() != null) {
-            k8sContainer.getEnv().forEach(env -> envVars.put(env.getName(), env.getValue()));
-        }
-        ContainerSpec containerSpec = new ContainerSpec(k8sContainer.getImage(), domainPorts, envVars);
+        List<ContainerSpec> containerSpecs = k8sDeployment.getSpec().getTemplate().getSpec().getContainers().stream().map(k8sContainer -> {
+            List<ContainerPort> domainPorts = new java.util.ArrayList<>();
+            if (k8sContainer.getPorts() != null) {
+                domainPorts = k8sContainer.getPorts().stream()
+                        .map(p -> new ContainerPort(p.getContainerPort(), p.getProtocol() != null ? p.getProtocol() : "TCP", null))
+                        .collect(Collectors.toList());
+            }
+            Map<String, String> envVars = new HashMap<>();
+            if (k8sContainer.getEnv() != null) {
+                k8sContainer.getEnv().forEach(env -> envVars.put(env.getName(), env.getValue()));
+            }
+            return new ContainerSpec(k8sContainer.getImage(), domainPorts, envVars);
+        }).collect(Collectors.toList());
 
         int replicas = k8sDeployment.getSpec().getReplicas() != null ? k8sDeployment.getSpec().getReplicas() : 1;
         Map<String, String> annotations = k8sDeployment.getMetadata().getAnnotations();
@@ -205,6 +288,6 @@ public class DeploymentMapper {
             }
         }
 
-        return ApplicationDeployment.restore(id, name, namespace, containerSpec, scalingPolicy, status);
+        return ApplicationService.restore(serviceName, "1.0", "", replicas, scalingPolicy, null, containerSpecs, null, null, status);
     }
 }
