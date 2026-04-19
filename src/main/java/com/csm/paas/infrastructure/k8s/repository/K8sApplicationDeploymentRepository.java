@@ -121,11 +121,23 @@ public class K8sApplicationDeploymentRepository implements com.csm.paas.domain.a
                         .build());
                         
                 io.fabric8.kubernetes.api.model.VolumeMountBuilder vmBuilder = new io.fabric8.kubernetes.api.model.VolumeMountBuilder()
-                        .withName(volName)
-                        .withMountPath(cm.mountPath());
+                        .withName(volName);
                         
                 if (cm.subPath() && cm.key() != null && !cm.key().isBlank()) {
-                    vmBuilder.withSubPath(cm.key());
+                    // When using subPath, mountPath should be the full file path.
+                    // e.g. if mountPath is /etc/nginx/conf.d, we need to append the key to make it /etc/nginx/conf.d/key
+                    // If the user already provided the full path, we don't append.
+                    String finalMountPath = cm.mountPath();
+                    if (finalMountPath.endsWith("/")) {
+                        finalMountPath += cm.key();
+                    } else if (!finalMountPath.endsWith("/" + cm.key())) {
+                        finalMountPath += "/" + cm.key();
+                    }
+                    
+                    vmBuilder.withMountPath(finalMountPath)
+                             .withSubPath(cm.key());
+                } else {
+                    vmBuilder.withMountPath(cm.mountPath());
                 }
                 
                 mainContainer.getVolumeMounts().add(vmBuilder.build());
@@ -156,11 +168,20 @@ public class K8sApplicationDeploymentRepository implements com.csm.paas.domain.a
                         .build());
                         
                 io.fabric8.kubernetes.api.model.VolumeMountBuilder vmBuilder = new io.fabric8.kubernetes.api.model.VolumeMountBuilder()
-                        .withName(volName)
-                        .withMountPath(sm.mountPath());
+                        .withName(volName);
                         
                 if (sm.subPath() && sm.key() != null && !sm.key().isBlank()) {
-                    vmBuilder.withSubPath(sm.key());
+                    String finalMountPath = sm.mountPath();
+                    if (finalMountPath.endsWith("/")) {
+                        finalMountPath += sm.key();
+                    } else if (!finalMountPath.endsWith("/" + sm.key())) {
+                        finalMountPath += "/" + sm.key();
+                    }
+                    
+                    vmBuilder.withMountPath(finalMountPath)
+                             .withSubPath(sm.key());
+                } else {
+                    vmBuilder.withMountPath(sm.mountPath());
                 }
                 
                 mainContainer.getVolumeMounts().add(vmBuilder.build());
