@@ -8,8 +8,8 @@ public record SchedulingSpec(
         String tolerationsJson
 ) {
     public SchedulingSpec {
-        if (nodeSelector == null) {
-            nodeSelector = Map.of();
-        }
+        if (nodeSelector == null) nodeSelector = Map.of();
+        if (affinityJson == null) affinityJson = "";
+        if (tolerationsJson == null) tolerationsJson = "";
     }
 }
