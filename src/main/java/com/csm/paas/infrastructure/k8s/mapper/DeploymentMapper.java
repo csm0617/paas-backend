@@ -5,6 +5,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.csm.paas.domain.application.*;
 import com.csm.paas.domain.application.ContainerPort;
+import io.fabric8.kubernetes.api.model.LocalObjectReference;
 import io.fabric8.kubernetes.api.model.Affinity;
 import io.fabric8.kubernetes.api.model.Container;
 import io.fabric8.kubernetes.api.model.ContainerBuilder;
@@ -53,6 +54,17 @@ public class DeploymentMapper {
         List<Container> k8sContainers = service.containers().stream().map(this::buildK8sContainer).collect(Collectors.toList());
 
         PodSpecBuilder podSpecBuilder = new PodSpecBuilder().withContainers(k8sContainers);
+
+        // For legacy toK8sDeployment, we can aggregate imagePullSecrets from all containers
+        List<LocalObjectReference> allPullSecrets = service.containers().stream()
+                .filter(c -> c.imagePullSecrets() != null)
+                .flatMap(c -> c.imagePullSecrets().stream())
+                .distinct()
+                .map(LocalObjectReference::new)
+                .collect(Collectors.toList());
+        if (!allPullSecrets.isEmpty()) {
+            podSpecBuilder.withImagePullSecrets(allPullSecrets);
+        }
 
         if (service.scheduling() != null) {
             podSpecBuilder.withNodeSelector(service.scheduling().nodeSelector());
@@ -123,6 +135,7 @@ public class DeploymentMapper {
         ContainerBuilder containerBuilder = new ContainerBuilder()
                 .withName(containerName)
                 .withImage(cSpec.image())
+                .withImagePullPolicy(cSpec.imagePullPolicy() != null && !cSpec.imagePullPolicy().isBlank() ? cSpec.imagePullPolicy() : "Always")
                 .withPorts(k8sPorts)
                 .withEnv(envVars);
 
@@ -196,6 +209,13 @@ public class DeploymentMapper {
         Container k8sContainer = buildK8sContainer(workload);
         PodSpecBuilder podSpecBuilder = new PodSpecBuilder().withContainers(List.of(k8sContainer));
 
+        if (workload.imagePullSecrets() != null && !workload.imagePullSecrets().isEmpty()) {
+            List<LocalObjectReference> pullSecrets = workload.imagePullSecrets().stream()
+                    .map(LocalObjectReference::new)
+                    .collect(Collectors.toList());
+            podSpecBuilder.withImagePullSecrets(pullSecrets);
+        }
+
         if (workload.scheduling() != null) {
             if (workload.scheduling().nodeSelector() != null && !workload.scheduling().nodeSelector().isEmpty()) {
                 podSpecBuilder.withNodeSelector(workload.scheduling().nodeSelector());
@@ -253,6 +273,15 @@ public class DeploymentMapper {
 
         String serviceName = labels.get("paas.csm.com/service");
 
+        final List<String> finalImagePullSecrets;
+        if (k8sDeployment.getSpec().getTemplate().getSpec().getImagePullSecrets() != null) {
+            finalImagePullSecrets = k8sDeployment.getSpec().getTemplate().getSpec().getImagePullSecrets().stream()
+                    .map(LocalObjectReference::getName)
+                    .collect(Collectors.toList());
+        } else {
+            finalImagePullSecrets = new java.util.ArrayList<>();
+        }
+
         List<ContainerSpec> containerSpecs = k8sDeployment.getSpec().getTemplate().getSpec().getContainers().stream().map(k8sContainer -> {
             List<ContainerPort> domainPorts = new java.util.ArrayList<>();
             if (k8sContainer.getPorts() != null) {
@@ -264,7 +293,7 @@ public class DeploymentMapper {
             if (k8sContainer.getEnv() != null) {
                 k8sContainer.getEnv().forEach(env -> envVars.put(env.getName(), env.getValue()));
             }
-            return new ContainerSpec(k8sContainer.getImage(), domainPorts, envVars);
+            return new ContainerSpec(k8sContainer.getName(), k8sContainer.getImage(), k8sContainer.getImagePullPolicy(), finalImagePullSecrets, domainPorts, envVars, null, null, new ResourcesSpec(null, null, null, null), List.of(), List.of(), 1, new ScalingPolicy(1, 1), new NetworkSpec(false, "ClusterIP", false, null), new SchedulingSpec(Map.of(), "", ""));
         }).collect(Collectors.toList());
 
         int replicas = k8sDeployment.getSpec().getReplicas() != null ? k8sDeployment.getSpec().getReplicas() : 1;
@@ -311,9 +340,18 @@ public class DeploymentMapper {
             k8sContainer.getEnv().forEach(e -> env.put(e.getName(), e.getValue()));
         }
 
+        List<String> imagePullSecrets = new java.util.ArrayList<>();
+        if (podSpec.getImagePullSecrets() != null) {
+            imagePullSecrets = podSpec.getImagePullSecrets().stream()
+                    .map(LocalObjectReference::getName)
+                    .collect(Collectors.toList());
+        }
+
         return new ContainerSpec(
                 workloadName,
                 k8sContainer.getImage(),
+                k8sContainer.getImagePullPolicy(),
+                imagePullSecrets,
                 ports,
                 env,
                 k8sContainer.getLivenessProbe() != null ? new ProbeSpec("/", 80, 0, 10) : null,

@@ -35,6 +35,8 @@ public record DeployCommand(
     public record ContainerCommand(
             String name,
             String image,
+            String imagePullPolicy,
+            List<String> imagePullSecrets,
             List<PortSpec> ports,
             Map<String, String> env,
             ProbeSpec livenessProbe,

@@ -26,81 +26,103 @@ public class ApplicationAppService {
 
     public DeploymentId deploy(DeployCommand command) {
         logger.info("Deploying application '{}' in namespace '{}'", command.name(), command.namespace());
-        
-        List<ContainerPort> containerPorts = new java.util.ArrayList<>();
-        if (command.ports() != null && !command.ports().isEmpty()) {
-            containerPorts = command.ports().stream()
-                .map(p -> new ContainerPort(p.port(), p.protocol(), p.enableNodePort(), p.nodePort()))
-                .collect(java.util.stream.Collectors.toList());
-        } else if (command.port() > 0) {
-            containerPorts.add(new ContainerPort(command.port(), "TCP", false, null));
-        } else {
-            containerPorts.add(new ContainerPort(80, "TCP", false, null));
+
+        List<ApplicationService> services = new java.util.ArrayList<>();
+        for (DeployCommand.ServiceCommand svcCmd : command.services()) {
+            List<ContainerSpec> containers = new java.util.ArrayList<>();
+            for (DeployCommand.ContainerCommand containerCmd : svcCmd.containers()) {
+                ResourcesSpec resourcesSpec = new ResourcesSpec(
+                        containerCmd.requestsCpu(),
+                        containerCmd.requestsMemory(),
+                        containerCmd.limitsCpu(),
+                        containerCmd.limitsMemory()
+                );
+
+                List<ContainerPort> containerPorts = new java.util.ArrayList<>();
+                if (containerCmd.ports() != null && !containerCmd.ports().isEmpty()) {
+                    containerPorts = containerCmd.ports().stream()
+                            .map(p -> new ContainerPort(p.port(), p.protocol(), p.enableNodePort(), p.nodePort()))
+                            .collect(java.util.stream.Collectors.toList());
+                } else {
+                    containerPorts.add(new ContainerPort(80, "TCP"));
+                }
+
+                ScalingPolicy workloadScaling = new ScalingPolicy(
+                        containerCmd.replicas() != null ? containerCmd.replicas() : svcCmd.replicas(),
+                        containerCmd.maxReplicas() != null ? containerCmd.maxReplicas() : svcCmd.maxReplicas(),
+                        containerCmd.targetCpuUtilization() != null ? containerCmd.targetCpuUtilization() : svcCmd.targetCpuUtilization(),
+                        containerCmd.targetMemoryUtilization() != null ? containerCmd.targetMemoryUtilization() : svcCmd.targetMemoryUtilization()
+                );
+
+                NetworkSpec workloadNetwork = new NetworkSpec(
+                        containerCmd.enableService() != null ? containerCmd.enableService() : svcCmd.enableService(),
+                        containerCmd.serviceType() != null ? containerCmd.serviceType() : svcCmd.serviceType(),
+                        containerCmd.enableIngress() != null ? containerCmd.enableIngress() : svcCmd.enableIngress(),
+                        containerCmd.ingressDomain() != null ? containerCmd.ingressDomain() : svcCmd.ingressDomain()
+                );
+
+                SchedulingSpec workloadScheduling = new SchedulingSpec(
+                        containerCmd.nodeSelector() != null ? containerCmd.nodeSelector() : svcCmd.nodeSelector(),
+                        containerCmd.affinityJson() != null ? containerCmd.affinityJson() : svcCmd.affinityJson(),
+                        containerCmd.tolerationsJson() != null ? containerCmd.tolerationsJson() : svcCmd.tolerationsJson()
+                );
+
+                ContainerSpec containerSpec = new ContainerSpec(
+                        containerCmd.name(),
+                        containerCmd.image(),
+                        containerCmd.imagePullPolicy(),
+                        containerCmd.imagePullSecrets(),
+                        containerPorts,
+                        containerCmd.env(),
+                        containerCmd.livenessProbe(),
+                        containerCmd.readinessProbe(),
+                        resourcesSpec,
+                        containerCmd.configMounts(),
+                        containerCmd.secretMounts(),
+                        containerCmd.replicas() != null ? containerCmd.replicas() : svcCmd.replicas(),
+                        workloadScaling,
+                        workloadNetwork,
+                        workloadScheduling
+                );
+                containers.add(containerSpec);
+            }
+
+            ScalingPolicy scalingPolicy = new ScalingPolicy(svcCmd.replicas(), svcCmd.maxReplicas(), svcCmd.targetCpuUtilization(), svcCmd.targetMemoryUtilization());
+            ConfigSpec configSpec = new ConfigSpec(
+                    svcCmd.configs(),
+                    svcCmd.secrets(),
+                    null,
+                    null
+            );
+            NetworkSpec networkSpec = new NetworkSpec(
+                    svcCmd.enableService(),
+                    svcCmd.serviceType(),
+                    svcCmd.enableIngress(),
+                    svcCmd.ingressDomain()
+            );
+            SchedulingSpec schedulingSpec = new SchedulingSpec(svcCmd.nodeSelector(), svcCmd.affinityJson(), svcCmd.tolerationsJson());
+
+            ApplicationService service = ApplicationService.create(
+                    svcCmd.name(),
+                    svcCmd.version(),
+                    svcCmd.description(),
+                    svcCmd.replicas(),
+                    scalingPolicy,
+                    networkSpec,
+                    containers,
+                    schedulingSpec,
+                    configSpec
+            );
+            services.add(service);
         }
 
-        ResourcesSpec resourcesSpec = new ResourcesSpec(
-                command.requestsCpu(),
-                command.requestsMemory(),
-                command.limitsCpu(),
-                command.limitsMemory()
-        );
-
-        ScalingPolicy workloadScaling = new ScalingPolicy(
-                command.replicas() != null ? command.replicas() : 1,
-                command.maxReplicas() != null ? command.maxReplicas() : 1,
-                command.targetCpuUtilization(),
-                command.targetMemoryUtilization()
-        );
-
-        NetworkSpec workloadNetwork = new NetworkSpec(
-                command.enableService() != null ? command.enableService() : false,
-                command.serviceType() != null ? command.serviceType() : "ClusterIP",
-                command.enableIngress() != null ? command.enableIngress() : false,
-                command.ingressDomain() != null ? command.ingressDomain() : ""
-        );
-
-        SchedulingSpec workloadScheduling = new SchedulingSpec(
-                command.nodeSelector(),
-                command.affinityJson(),
-                command.tolerationsJson()
-        );
-
-        ContainerSpec containerSpec = new ContainerSpec(
-                command.name() != null ? command.name() : "default-container",
-                command.image(),
-                containerPorts,
-                command.env(),
-                command.livenessProbe(),
-                command.readinessProbe(),
-                resourcesSpec,
-                command.configMounts(),
-                command.secretMounts(),
-                command.replicas() != null ? command.replicas() : 1,
-                workloadScaling,
-                workloadNetwork,
-                workloadScheduling
-        );
-
-        ConfigSpec configSpec = new ConfigSpec(
-                command.configs(), 
-                command.secrets(),
-                command.configMounts(),
-                command.secretMounts()
-        );
-        
-        ApplicationService service = ApplicationService.create(
-                "web", "1.0", "", 1,
-                workloadScaling, workloadNetwork,
-                List.of(containerSpec), workloadScheduling, configSpec
-        );
-        
         Application application = Application.create(
                 command.name(),
                 command.namespace(),
-                "",
-                List.of(service)
+                command.description(),
+                services
         );
-        
+
         repository.save(application);
         logger.info("Application '{}' successfully deployed", command.name());
         return DeploymentId.generate();
@@ -115,7 +137,7 @@ public class ApplicationAppService {
             ApplicationService svc = application.services().get(0);
             if (!svc.containers().isEmpty()) {
                 ContainerSpec c = svc.containers().get(0);
-                ContainerSpec newC = new ContainerSpec(c.name(), c.image(), c.ports(), c.envVars(), c.livenessProbe(), c.readinessProbe(), c.resources(), c.configMounts(), c.secretMounts(), replicas, new ScalingPolicy(replicas, replicas, null, null), c.network(), c.scheduling());
+                ContainerSpec newC = new ContainerSpec(c.name(), c.image(), c.imagePullPolicy(), c.imagePullSecrets(), c.ports(), c.envVars(), c.livenessProbe(), c.readinessProbe(), c.resources(), c.configMounts(), c.secretMounts(), replicas, new ScalingPolicy(replicas, replicas, null, null), c.network(), c.scheduling());
                 ApplicationService newSvc = new ApplicationService(svc.name(), svc.version(), svc.description(), replicas, new ScalingPolicy(replicas, replicas, null, null), svc.network(), List.of(newC), svc.scheduling(), svc.config(), svc.status());
                 Application newApp = new Application(application.name(), application.namespace(), application.description(), List.of(newSvc));
                 repository.save(newApp);
@@ -137,7 +159,7 @@ public class ApplicationAppService {
             ApplicationService svc = application.services().get(0);
             if (!svc.containers().isEmpty()) {
                 ContainerSpec c = svc.containers().get(0);
-                ContainerSpec newC = new ContainerSpec(c.name(), newImage, c.ports(), c.envVars(), c.livenessProbe(), c.readinessProbe(), c.resources(), c.configMounts(), c.secretMounts(), c.replicas(), c.scaling(), c.network(), c.scheduling());
+                ContainerSpec newC = new ContainerSpec(c.name(), newImage, c.imagePullPolicy(), c.imagePullSecrets(), c.ports(), c.envVars(), c.livenessProbe(), c.readinessProbe(), c.resources(), c.configMounts(), c.secretMounts(), c.replicas(), c.scaling(), c.network(), c.scheduling());
                 ApplicationService newSvc = new ApplicationService(svc.name(), svc.version(), svc.description(), svc.replicas(), svc.scaling(), svc.network(), List.of(newC), svc.scheduling(), svc.config(), svc.status());
                 Application newApp = new Application(application.name(), application.namespace(), application.description(), List.of(newSvc));
                 repository.save(newApp);
@@ -165,21 +187,27 @@ public class ApplicationAppService {
 
     public void restart(String namespace, String name) {
         logger.info("Restarting application '{}' in namespace '{}'", name, namespace);
-        kubernetesClient.apps().deployments().inNamespace(namespace).withLabel("paas.csm.com/app", name).rolling().restart();
+        kubernetesClient.apps().deployments().inNamespace(namespace).withLabel("paas.csm.com/app", name).list().getItems().forEach(d -> {
+            kubernetesClient.apps().deployments().inNamespace(namespace).withName(d.getMetadata().getName()).rolling().restart();
+        });
     }
 
     public void restartWorkload(String namespace, String appName, String serviceName, String workloadName) {
         String releaseName = appName + "-" + serviceName + "-" + workloadName;
+        logger.info("Restarting workload '{}' in namespace '{}'", releaseName, namespace);
         kubernetesClient.apps().deployments().inNamespace(namespace).withName(releaseName).rolling().restart();
     }
 
     public void rollback(String namespace, String name) {
         logger.info("Rolling back application '{}' in namespace '{}'", name, namespace);
-        kubernetesClient.apps().deployments().inNamespace(namespace).withLabel("paas.csm.com/app", name).rolling().undo();
+        kubernetesClient.apps().deployments().inNamespace(namespace).withLabel("paas.csm.com/app", name).list().getItems().forEach(d -> {
+            kubernetesClient.apps().deployments().inNamespace(namespace).withName(d.getMetadata().getName()).rolling().undo();
+        });
     }
 
     public void rollbackWorkload(String namespace, String appName, String serviceName, String workloadName) {
         String releaseName = appName + "-" + serviceName + "-" + workloadName;
+        logger.info("Rolling back workload '{}' in namespace '{}'", releaseName, namespace);
         kubernetesClient.apps().deployments().inNamespace(namespace).withName(releaseName).rolling().undo();
     }
     

@@ -5,7 +5,9 @@ import java.util.Map;
 
 public record ContainerSpec(
         String name,
-        String image, 
+        String image,
+        String imagePullPolicy,
+        List<String> imagePullSecrets,
         List<ContainerPort> ports, 
         Map<String, String> envVars, 
         ProbeSpec livenessProbe, 
@@ -49,17 +51,17 @@ public record ContainerSpec(
     
     // Legacy constructors for backward compatibility
     public ContainerSpec(String image, List<ContainerPort> ports, Map<String, String> envVars, ProbeSpec livenessProbe, ProbeSpec readinessProbe, ResourcesSpec resources) {
-        this("default-container", image, ports, envVars, livenessProbe, readinessProbe, resources, List.of(), List.of(), 1,
+        this("default-container", image, null, null, ports, envVars, livenessProbe, readinessProbe, resources, List.of(), List.of(), 1,
              new ScalingPolicy(1, 1, null, null), new NetworkSpec(false, "ClusterIP", false, null), new SchedulingSpec(Map.of(), "", ""));
     }
     
     public ContainerSpec(String image, List<ContainerPort> ports, Map<String, String> envVars) {
-        this("default-container", image, ports, envVars, null, null, new ResourcesSpec(null, null, null, null), List.of(), List.of(), 1,
+        this("default-container", image, null, null, ports, envVars, null, null, new ResourcesSpec(null, null, null, null), List.of(), List.of(), 1,
              new ScalingPolicy(1, 1, null, null), new NetworkSpec(false, "ClusterIP", false, null), new SchedulingSpec(Map.of(), "", ""));
     }
 
     public ContainerSpec(String image, List<ContainerPort> ports, Map<String, String> envVars, ProbeSpec livenessProbe, ProbeSpec readinessProbe) {
-        this("default-container", image, ports, envVars, livenessProbe, readinessProbe, new ResourcesSpec(null, null, null, null), List.of(), List.of(), 1,
+        this("default-container", image, null, null, ports, envVars, livenessProbe, readinessProbe, new ResourcesSpec(null, null, null, null), List.of(), List.of(), 1,
              new ScalingPolicy(1, 1, null, null), new NetworkSpec(false, "ClusterIP", false, null), new SchedulingSpec(Map.of(), "", ""));
     }
 }
