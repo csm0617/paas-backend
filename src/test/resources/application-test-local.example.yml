@@ -1,5 +1,0 @@
-spring:
-  datasource:
-    url: jdbc:mysql://172.16.209.11:3306/paas_platform_test?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
-    username: root
-    password: 123456
