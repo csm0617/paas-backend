@@ -16,8 +16,8 @@ public class NamespaceAppService {
     }
 
     public Namespace createNamespace(Namespace namespace) {
-        if (namespaceRepository.findByName(namespace.getName()).isPresent()) {
-            throw new IllegalArgumentException("Namespace already exists: " + namespace.getName());
+        if (namespaceRepository.findByName(namespace.name()).isPresent()) {
+            throw new IllegalArgumentException("Namespace already exists: " + namespace.name());
         }
         return namespaceRepository.save(namespace);
     }

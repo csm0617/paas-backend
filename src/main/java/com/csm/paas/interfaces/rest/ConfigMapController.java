@@ -2,9 +2,12 @@ package com.csm.paas.interfaces.rest;
 
 import com.csm.paas.application.service.ConfigMapAppService;
 import com.csm.paas.domain.configmap.K8sConfigMap;
+import com.csm.paas.interfaces.rest.dto.ConfigMapResponse;
+import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api/v1/namespaces/{namespace}/configmaps")
@@ -17,24 +20,27 @@ public class ConfigMapController {
     }
 
     @GetMapping
-    public Result<List<K8sConfigMap>> list(@PathVariable String namespace) {
-        return Result.success(configMapAppService.listConfigMaps(namespace));
+    public Result<List<ConfigMapResponse>> list(@PathVariable String namespace) {
+        List<ConfigMapResponse> list = configMapAppService.listConfigMaps(namespace).stream()
+                .map(ConfigMapResponse::from)
+                .collect(Collectors.toList());
+        return Result.success(list);
     }
 
     @GetMapping("/{name}")
-    public Result<K8sConfigMap> get(@PathVariable String namespace, @PathVariable String name) {
-        return Result.success(configMapAppService.getConfigMap(namespace, name));
+    public Result<ConfigMapResponse> get(@PathVariable String namespace, @PathVariable String name) {
+        return Result.success(ConfigMapResponse.from(configMapAppService.getConfigMap(namespace, name)));
     }
 
     @PostMapping
-    public Result<K8sConfigMap> create(@PathVariable String namespace, @RequestBody K8sConfigMap configMap) {
-        return Result.success(configMapAppService.createConfigMap(namespace, configMap));
+    public Result<ConfigMapResponse> create(@PathVariable String namespace, @Valid @RequestBody K8sConfigMap configMap) {
+        return Result.success(ConfigMapResponse.from(configMapAppService.createConfigMap(namespace, configMap)));
     }
 
     @PutMapping("/{name}")
-    public Result<K8sConfigMap> update(@PathVariable String namespace, @PathVariable String name, @RequestBody K8sConfigMap configMap) {
+    public Result<ConfigMapResponse> update(@PathVariable String namespace, @PathVariable String name, @RequestBody K8sConfigMap configMap) {
         configMap.setName(name);
-        return Result.success(configMapAppService.updateConfigMap(namespace, configMap));
+        return Result.success(ConfigMapResponse.from(configMapAppService.updateConfigMap(namespace, configMap)));
     }
 
     @DeleteMapping("/{name}")

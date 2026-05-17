@@ -2,49 +2,71 @@ package com.csm.paas.infrastructure.k8s.repository;
 
 import com.csm.paas.domain.application.Application;
 import com.csm.paas.domain.application.ApplicationService;
+import com.csm.paas.domain.application.ContainerPort;
+import com.csm.paas.domain.application.ContainerSpec;
+import com.csm.paas.domain.application.NetworkSpec;
+import com.csm.paas.domain.application.ScalingPolicy;
+import com.csm.paas.infrastructure.k8s.manager.K8sHPAManager;
+import com.csm.paas.infrastructure.k8s.manager.K8sIngressManager;
+import com.csm.paas.infrastructure.k8s.manager.K8sServiceManager;
+import com.csm.paas.infrastructure.k8s.manager.K8sVolumeManager;
 import com.csm.paas.infrastructure.k8s.mapper.DeploymentMapper;
+import io.fabric8.kubernetes.api.model.Container;
+import io.fabric8.kubernetes.api.model.Pod;
+import io.fabric8.kubernetes.api.model.PodList;
+import io.fabric8.kubernetes.api.model.PodSpec;
 import io.fabric8.kubernetes.api.model.apps.Deployment;
-import io.fabric8.kubernetes.api.model.apps.DeploymentList;
-import io.fabric8.kubernetes.api.model.Service;
-import io.fabric8.kubernetes.api.model.ServiceBuilder;
-import io.fabric8.kubernetes.api.model.networking.v1.Ingress;
-import io.fabric8.kubernetes.api.model.networking.v1.IngressBuilder;
 import io.fabric8.kubernetes.client.KubernetesClient;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Repository;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @Repository
 public class K8sApplicationDeploymentRepository implements com.csm.paas.domain.application.ApplicationRepository {
 
+    private static final Logger log = LoggerFactory.getLogger(K8sApplicationDeploymentRepository.class);
+
     private static final String LABEL_APP = "paas.csm.com/app";
     private static final String LABEL_SERVICE = "paas.csm.com/service";
     private static final String LABEL_WORKLOAD = "paas.csm.com/workload";
 
-    private static String workloadReleaseName(String appName, String serviceName, String workloadName) {
-        return appName + "-" + serviceName + "-" + workloadName;
-    }
-
     private final KubernetesClient client;
-    private final DeploymentMapper mapper;
+    private final K8sVolumeManager volumeManager;
+    private final K8sServiceManager serviceManager;
+    private final K8sIngressManager ingressManager;
+    private final K8sHPAManager hpaManager;
+    private final K8sResourceQueryHelper queryHelper;
 
-    public K8sApplicationDeploymentRepository(KubernetesClient client, DeploymentMapper mapper) {
+    public K8sApplicationDeploymentRepository(KubernetesClient client,
+                                              DeploymentMapper mapper,
+                                              K8sVolumeManager volumeManager,
+                                              K8sServiceManager serviceManager,
+                                              K8sIngressManager ingressManager,
+                                              K8sHPAManager hpaManager) {
         this.client = client;
-        this.mapper = mapper;
+        this.volumeManager = volumeManager;
+        this.serviceManager = serviceManager;
+        this.ingressManager = ingressManager;
+        this.hpaManager = hpaManager;
+        this.queryHelper = new K8sResourceQueryHelper(client, mapper);
     }
 
     @Override
     public void save(Application application) {
         for (ApplicationService service : application.services()) {
-            boolean workloadMode = service.containers().stream().anyMatch(c -> c.replicas() != null || c.network() != null || c.scaling() != null || c.scheduling() != null);
-            // Workaround: The plan assumes default-container is legacy. But in new code, name is never null. Let's just check if it's not default-container.
-            workloadMode = service.containers().stream().anyMatch(c -> c.name() != null && !c.name().equals("default-container"));
-            
+            boolean workloadMode = service.containers().stream()
+                    .anyMatch(c -> c.replicas() != null || c.network() != null
+                            || c.scaling() != null || c.scheduling() != null);
+            workloadMode = service.containers().stream()
+                    .anyMatch(c -> c.name() != null && !c.name().equals("default-container"));
+
             if (!workloadMode) {
                 saveLegacy(application, service);
             } else {
@@ -54,810 +76,214 @@ public class K8sApplicationDeploymentRepository implements com.csm.paas.domain.a
     }
 
     private void saveLegacy(Application application, ApplicationService service) {
-        Deployment k8sDeployment = mapper.toK8sDeployment(application, service);
+        Deployment k8sDeployment = queryHelper.getMapper().toK8sDeployment(application, service);
         String releaseName = application.name() + "-" + service.name();
-        
-        String configMapName = releaseName + "-config";
-        String secretName = releaseName + "-secret";
-        Map<String, String> labels = Map.of(
-            "paas.csm.com/app", application.name(),
-            "paas.csm.com/service", service.name()
-        );
-        
-        // 1. Create/Update ConfigMap
-        if (service.config() != null && service.config().configs() != null && !service.config().configs().isEmpty()) {
-            io.fabric8.kubernetes.api.model.ConfigMap configMap = new io.fabric8.kubernetes.api.model.ConfigMapBuilder()
-                    .withNewMetadata()
-                    .withName(configMapName)
-                    .withNamespace(application.namespace())
-                    .withLabels(labels)
-                    .endMetadata()
-                    .withData(service.config().configs())
-                    .build();
-            client.configMaps().inNamespace(application.namespace()).resource(configMap).createOrReplace();
-            
-            io.fabric8.kubernetes.api.model.Container container = k8sDeployment.getSpec().getTemplate().getSpec().getContainers().get(0);
-            if (container.getEnvFrom() == null) {
-                container.setEnvFrom(new java.util.ArrayList<>());
-            }
-            container.getEnvFrom().add(new io.fabric8.kubernetes.api.model.EnvFromSourceBuilder()
-                    .withNewConfigMapRef()
-                    .withName(configMapName)
-                    .endConfigMapRef()
-                    .build());
-        }
-        
-        // 2. Create/Update Secret
-        if (service.config() != null && service.config().secrets() != null && !service.config().secrets().isEmpty()) {
-            java.util.Map<String, String> encodedSecrets = new java.util.HashMap<>();
-            service.config().secrets().forEach((k, v) -> {
-                encodedSecrets.put(k, java.util.Base64.getEncoder().encodeToString(v.getBytes()));
-            });
-            
-            io.fabric8.kubernetes.api.model.Secret secret = new io.fabric8.kubernetes.api.model.SecretBuilder()
-                    .withNewMetadata()
-                    .withName(secretName)
-                    .withNamespace(application.namespace())
-                    .withLabels(labels)
-                    .endMetadata()
-                    .withData(encodedSecrets)
-                    .build();
-            client.secrets().inNamespace(application.namespace()).resource(secret).createOrReplace();
-            
-            io.fabric8.kubernetes.api.model.Container container = k8sDeployment.getSpec().getTemplate().getSpec().getContainers().get(0);
-            if (container.getEnvFrom() == null) {
-                container.setEnvFrom(new java.util.ArrayList<>());
-            }
-            container.getEnvFrom().add(new io.fabric8.kubernetes.api.model.EnvFromSourceBuilder()
-                    .withNewSecretRef()
-                    .withName(secretName)
-                    .endSecretRef()
-                    .build());
-        }
+        Map<String, String> labels = Map.of(LABEL_APP, application.name(), LABEL_SERVICE, service.name());
+        List<ContainerPort> allPorts = service.containers().stream()
+                .flatMap(c -> c.ports().stream()).collect(Collectors.toList());
 
-        io.fabric8.kubernetes.api.model.PodSpec podSpec = k8sDeployment.getSpec().getTemplate().getSpec();
-        if (podSpec.getVolumes() == null) {
-            podSpec.setVolumes(new java.util.ArrayList<>());
-        }
-
-        int configVolIndex = 0;
-        int secretVolIndex = 0;
-
-        for (int cIdx = 0; cIdx < service.containers().size(); cIdx++) {
-            com.csm.paas.domain.application.ContainerSpec cSpec = service.containers().get(cIdx);
-            io.fabric8.kubernetes.api.model.Container k8sContainer = podSpec.getContainers().get(cIdx);
-
-            if (k8sContainer.getVolumeMounts() == null) {
-                k8sContainer.setVolumeMounts(new java.util.ArrayList<>());
-            }
-
-            // 2.1 Add ConfigMounts
-            if (cSpec.configMounts() != null) {
-                for (com.csm.paas.domain.application.ConfigMount cm : cSpec.configMounts()) {
-                    if (cm.configMapName() == null || cm.configMapName().isBlank() || cm.mountPath() == null || cm.mountPath().isBlank()) {
-                        continue;
-                    }
-                    String volName = "config-vol-" + configVolIndex++;
-                    
-                    io.fabric8.kubernetes.api.model.ConfigMapVolumeSourceBuilder cmVolBuilder = new io.fabric8.kubernetes.api.model.ConfigMapVolumeSourceBuilder()
-                            .withName(cm.configMapName());
-                    if (cm.defaultMode() != null) {
-                        cmVolBuilder.withDefaultMode(cm.defaultMode());
-                    }
-                    if (cm.subPath() && cm.key() != null && !cm.key().isBlank()) {
-                        cmVolBuilder.withItems(new io.fabric8.kubernetes.api.model.KeyToPathBuilder().withKey(cm.key()).withPath(cm.key()).build());
-                    }
-                    
-                    podSpec.getVolumes().add(new io.fabric8.kubernetes.api.model.VolumeBuilder()
-                            .withName(volName)
-                            .withConfigMap(cmVolBuilder.build())
-                            .build());
-                            
-                    io.fabric8.kubernetes.api.model.VolumeMountBuilder vmBuilder = new io.fabric8.kubernetes.api.model.VolumeMountBuilder()
-                            .withName(volName);
-                            
-                    if (cm.subPath() && cm.key() != null && !cm.key().isBlank()) {
-                        String finalMountPath = cm.mountPath();
-                        if (finalMountPath.endsWith("/")) {
-                            finalMountPath += cm.key();
-                        } else if (!finalMountPath.endsWith("/" + cm.key())) {
-                            finalMountPath += "/" + cm.key();
-                        }
-                        
-                        vmBuilder.withMountPath(finalMountPath)
-                                 .withSubPath(cm.key());
-                    } else {
-                        vmBuilder.withMountPath(cm.mountPath());
-                    }
-                    
-                    k8sContainer.getVolumeMounts().add(vmBuilder.build());
-                }
-            }
-
-            // 2.2 Add SecretMounts
-            if (cSpec.secretMounts() != null) {
-                for (com.csm.paas.domain.application.SecretMount sm : cSpec.secretMounts()) {
-                    if (sm.secretName() == null || sm.secretName().isBlank() || sm.mountPath() == null || sm.mountPath().isBlank()) {
-                        continue;
-                    }
-                    String volName = "secret-vol-" + secretVolIndex++;
-                    
-                    io.fabric8.kubernetes.api.model.SecretVolumeSourceBuilder sVolBuilder = new io.fabric8.kubernetes.api.model.SecretVolumeSourceBuilder()
-                            .withSecretName(sm.secretName());
-                    if (sm.defaultMode() != null) {
-                        sVolBuilder.withDefaultMode(sm.defaultMode());
-                    }
-                    if (sm.subPath() && sm.key() != null && !sm.key().isBlank()) {
-                        sVolBuilder.withItems(new io.fabric8.kubernetes.api.model.KeyToPathBuilder().withKey(sm.key()).withPath(sm.key()).build());
-                    }
-                    
-                    podSpec.getVolumes().add(new io.fabric8.kubernetes.api.model.VolumeBuilder()
-                            .withName(volName)
-                            .withSecret(sVolBuilder.build())
-                            .build());
-                            
-                    io.fabric8.kubernetes.api.model.VolumeMountBuilder vmBuilder = new io.fabric8.kubernetes.api.model.VolumeMountBuilder()
-                            .withName(volName);
-                            
-                    if (sm.subPath() && sm.key() != null && !sm.key().isBlank()) {
-                        String finalMountPath = sm.mountPath();
-                        if (finalMountPath.endsWith("/")) {
-                            finalMountPath += sm.key();
-                        } else if (!finalMountPath.endsWith("/" + sm.key())) {
-                            finalMountPath += "/" + sm.key();
-                        }
-                        
-                        vmBuilder.withMountPath(finalMountPath)
-                                 .withSubPath(sm.key());
-                    } else {
-                        vmBuilder.withMountPath(sm.mountPath());
-                    }
-                    
-                    k8sContainer.getVolumeMounts().add(vmBuilder.build());
-                }
-            }
-        }
-
-        // Deploy K8s Deployment
-        client.apps().deployments()
-                .inNamespace(application.namespace())
-                .resource(k8sDeployment)
-                .createOrReplace();
-                
-        // 3.5 Create Service if enabled
-        if (service.network() != null && Boolean.TRUE.equals(service.network().enableService())) {
-            List<com.csm.paas.domain.application.ContainerPort> allPorts = service.containers().stream().flatMap(c -> c.ports().stream()).collect(Collectors.toList());
-            
-            boolean legacyNodePort = "NodePort".equals(service.network().serviceType()) 
-                    && allPorts.stream().noneMatch(p -> Boolean.TRUE.equals(p.enableNodePort()));
-
-            List<com.csm.paas.domain.application.ContainerPort> nodePorts = allPorts.stream()
-                    .filter(p -> Boolean.TRUE.equals(p.enableNodePort()) || legacyNodePort)
-                    .collect(Collectors.toList());
-                    
-            List<com.csm.paas.domain.application.ContainerPort> clusterIpPorts = allPorts.stream()
-                    .filter(p -> !nodePorts.contains(p))
-                    .collect(Collectors.toList());
-
-            // 1. Create NodePort Service
-            if (!nodePorts.isEmpty()) {
-                String svcName = clusterIpPorts.isEmpty() ? releaseName : releaseName + "-ext";
-                List<io.fabric8.kubernetes.api.model.ServicePort> sps = nodePorts.stream()
-                        .map(p -> {
-                            io.fabric8.kubernetes.api.model.ServicePortBuilder builder = new io.fabric8.kubernetes.api.model.ServicePortBuilder()
-                                    .withName(p.protocol().toLowerCase() + "-" + p.port())
-                                    .withPort(p.port())
-                                    .withTargetPort(new io.fabric8.kubernetes.api.model.IntOrString(p.port()))
-                                    .withProtocol(p.protocol());
-                            if (p.nodePort() != null) {
-                                builder.withNodePort(p.nodePort());
-                            }
-                            return builder.build();
-                        })
-                        .collect(Collectors.toList());
-
-                Service svc = new ServiceBuilder()
-                        .withNewMetadata()
-                        .withName(svcName)
-                        .withNamespace(application.namespace())
-                        .withLabels(labels)
-                        .endMetadata()
-                        .withNewSpec()
-                        .withType("NodePort")
-                        .withSelector(Map.of("paas.csm.com/app", application.name(), "paas.csm.com/service", service.name()))
-                        .withPorts(sps)
-                        .endSpec()
-                        .build();
-
-                client.services().inNamespace(application.namespace()).resource(svc).serverSideApply();
-            } else {
-                client.services().inNamespace(application.namespace()).withName(releaseName + "-ext").delete();
-            }
-
-            // 2. Create ClusterIP Service
-            if (!clusterIpPorts.isEmpty()) {
-                String svcName = releaseName;
-                List<io.fabric8.kubernetes.api.model.ServicePort> sps = clusterIpPorts.stream()
-                        .map(p -> new io.fabric8.kubernetes.api.model.ServicePortBuilder()
-                                .withName(p.protocol().toLowerCase() + "-" + p.port())
-                                .withPort(p.port())
-                                .withTargetPort(new io.fabric8.kubernetes.api.model.IntOrString(p.port()))
-                                .withProtocol(p.protocol())
-                                .build())
-                        .collect(Collectors.toList());
-
-                Service svc = new ServiceBuilder()
-                        .withNewMetadata()
-                        .withName(svcName)
-                        .withNamespace(application.namespace())
-                        .withLabels(labels)
-                        .endMetadata()
-                        .withNewSpec()
-                        .withType("ClusterIP")
-                        .withSelector(Map.of("paas.csm.com/app", application.name(), "paas.csm.com/service", service.name()))
-                        .withPorts(sps)
-                        .endSpec()
-                        .build();
-
-                client.services().inNamespace(application.namespace()).resource(svc).serverSideApply();
-            } else if (!nodePorts.isEmpty()) {
-                client.services().inNamespace(application.namespace()).withName(releaseName + "-ext").delete();
-            } else {
-                client.services().inNamespace(application.namespace()).withName(releaseName).delete();
-                client.services().inNamespace(application.namespace()).withName(releaseName + "-ext").delete();
-            }
-
-            // Create Ingress if enabled
-            if (Boolean.TRUE.equals(service.network().enableIngress()) && service.network().ingressDomain() != null && !service.network().ingressDomain().isEmpty()) {
-                int primaryPort = allPorts.isEmpty() ? 80 : allPorts.get(0).port();
-                String targetSvcName = clusterIpPorts.isEmpty() ? releaseName : releaseName;
-
-                Ingress ingress = new IngressBuilder()
-                        .withNewMetadata()
-                        .withName(releaseName)
-                        .withNamespace(application.namespace())
-                        .withLabels(labels)
-                        .endMetadata()
-                        .withNewSpec()
-                        .addNewRule()
-                        .withHost(service.network().ingressDomain())
-                        .withNewHttp()
-                        .addNewPath()
-                        .withPath("/")
-                        .withPathType("Prefix")
-                        .withNewBackend()
-                        .withNewService()
-                        .withName(targetSvcName)
-                        .withNewPort().withNumber(primaryPort).endPort()
-                        .endService()
-                        .endBackend()
-                        .endPath()
-                        .endHttp()
-                        .endRule()
-                        .endSpec()
-                        .build();
-
-                client.network().v1().ingresses().inNamespace(application.namespace()).resource(ingress).serverSideApply();
-            } else {
-                client.network().v1().ingresses().inNamespace(application.namespace()).withName(releaseName).delete();
-            }
-        } else {
-            client.services().inNamespace(application.namespace()).withName(releaseName).delete();
-            client.network().v1().ingresses().inNamespace(application.namespace()).withName(releaseName).delete();
-        }
-
-        // 4. Create/Update HPA
-        if (service.scaling() != null && service.scaling().targetCpuUtilization() != null) {
-            io.fabric8.kubernetes.api.model.autoscaling.v2.HorizontalPodAutoscaler hpa = new io.fabric8.kubernetes.api.model.autoscaling.v2.HorizontalPodAutoscalerBuilder()
-                    .withNewMetadata()
-                    .withName(releaseName + "-hpa")
-                    .withNamespace(application.namespace())
-                    .withLabels(labels)
-                    .endMetadata()
-                    .withNewSpec()
-                    .withNewScaleTargetRef()
-                    .withApiVersion("apps/v1")
-                    .withKind("Deployment")
-                    .withName(releaseName)
-                    .endScaleTargetRef()
-                    .withMinReplicas(service.scaling().minReplicas())
-                    .withMaxReplicas(service.scaling().maxReplicas())
-                    .addNewMetric()
-                    .withType("Resource")
-                    .withNewResource()
-                    .withName("cpu")
-                    .withNewTarget()
-                    .withType("Utilization")
-                    .withAverageUtilization(service.scaling().targetCpuUtilization())
-                    .endTarget()
-                    .endResource()
-                    .endMetric()
-                    .endSpec()
-                    .build();
-            client.autoscaling().v2().horizontalPodAutoscalers().inNamespace(application.namespace()).resource(hpa).createOrReplace();
-        } else {
-            client.autoscaling().v2().horizontalPodAutoscalers().inNamespace(application.namespace()).withName(releaseName + "-hpa").delete();
-        }
+        deployWorkload(application, service, releaseName, labels, k8sDeployment,
+                service.network(), service.scaling(), allPorts, service.containers());
     }
 
     private void saveWorkloadMode(Application application, ApplicationService service) {
-        String serviceConfigMapName = application.name() + "-" + service.name() + "-config";
-        String serviceSecretName = application.name() + "-" + service.name() + "-secret";
-        Map<String, String> serviceLabels = Map.of(
-            "paas.csm.com/app", application.name(),
-            "paas.csm.com/service", service.name()
-        );
-
-        // 1. Create/Update ConfigMap
-        if (service.config() != null && service.config().configs() != null && !service.config().configs().isEmpty()) {
-            io.fabric8.kubernetes.api.model.ConfigMap configMap = new io.fabric8.kubernetes.api.model.ConfigMapBuilder()
-                    .withNewMetadata()
-                    .withName(serviceConfigMapName)
-                    .withNamespace(application.namespace())
-                    .withLabels(serviceLabels)
-                    .endMetadata()
-                    .withData(service.config().configs())
-                    .build();
-            client.configMaps().inNamespace(application.namespace()).resource(configMap).createOrReplace();
-        }
-
-        // 2. Create/Update Secret
-        if (service.config() != null && service.config().secrets() != null && !service.config().secrets().isEmpty()) {
-            java.util.Map<String, String> encodedSecrets = new java.util.HashMap<>();
-            service.config().secrets().forEach((k, v) -> {
-                encodedSecrets.put(k, java.util.Base64.getEncoder().encodeToString(v.getBytes()));
-            });
-
-            io.fabric8.kubernetes.api.model.Secret secret = new io.fabric8.kubernetes.api.model.SecretBuilder()
-                    .withNewMetadata()
-                    .withName(serviceSecretName)
-                    .withNamespace(application.namespace())
-                    .withLabels(serviceLabels)
-                    .endMetadata()
-                    .withData(encodedSecrets)
-                    .build();
-            client.secrets().inNamespace(application.namespace()).resource(secret).createOrReplace();
-        }
-
-        for (com.csm.paas.domain.application.ContainerSpec workload : service.containers()) {
-            Deployment k8sDeployment = mapper.toK8sWorkloadDeployment(application, service, workload);
-            io.fabric8.kubernetes.api.model.PodSpec podSpec = k8sDeployment.getSpec().getTemplate().getSpec();
-            io.fabric8.kubernetes.api.model.Container k8sContainer = podSpec.getContainers().get(0);
-
-            // Mount ConfigMap
-            if (service.config() != null && service.config().configs() != null && !service.config().configs().isEmpty()) {
-                if (k8sContainer.getEnvFrom() == null) {
-                    k8sContainer.setEnvFrom(new java.util.ArrayList<>());
-                }
-                k8sContainer.getEnvFrom().add(new io.fabric8.kubernetes.api.model.EnvFromSourceBuilder()
-                        .withNewConfigMapRef()
-                        .withName(serviceConfigMapName)
-                        .endConfigMapRef()
-                        .build());
-            }
-
-            // Mount Secret
-            if (service.config() != null && service.config().secrets() != null && !service.config().secrets().isEmpty()) {
-                if (k8sContainer.getEnvFrom() == null) {
-                    k8sContainer.setEnvFrom(new java.util.ArrayList<>());
-                }
-                k8sContainer.getEnvFrom().add(new io.fabric8.kubernetes.api.model.EnvFromSourceBuilder()
-                        .withNewSecretRef()
-                        .withName(serviceSecretName)
-                        .endSecretRef()
-                        .build());
-            }
-
-            if (podSpec.getVolumes() == null) {
-                podSpec.setVolumes(new java.util.ArrayList<>());
-            }
-
-            int configVolIndex = 0;
-            int secretVolIndex = 0;
-
-            if (k8sContainer.getVolumeMounts() == null) {
-                k8sContainer.setVolumeMounts(new java.util.ArrayList<>());
-            }
-
-            // Add ConfigMounts
-            if (workload.configMounts() != null) {
-                for (com.csm.paas.domain.application.ConfigMount cm : workload.configMounts()) {
-                    if (cm.configMapName() == null || cm.configMapName().isBlank() || cm.mountPath() == null || cm.mountPath().isBlank()) {
-                        continue;
-                    }
-                    String volName = "config-vol-" + configVolIndex++;
-                    
-                    io.fabric8.kubernetes.api.model.ConfigMapVolumeSourceBuilder cmVolBuilder = new io.fabric8.kubernetes.api.model.ConfigMapVolumeSourceBuilder()
-                            .withName(cm.configMapName());
-                    if (cm.defaultMode() != null) {
-                        cmVolBuilder.withDefaultMode(cm.defaultMode());
-                    }
-                    if (cm.subPath() && cm.key() != null && !cm.key().isBlank()) {
-                        cmVolBuilder.withItems(new io.fabric8.kubernetes.api.model.KeyToPathBuilder().withKey(cm.key()).withPath(cm.key()).build());
-                    }
-                    
-                    podSpec.getVolumes().add(new io.fabric8.kubernetes.api.model.VolumeBuilder()
-                            .withName(volName)
-                            .withConfigMap(cmVolBuilder.build())
-                            .build());
-                            
-                    io.fabric8.kubernetes.api.model.VolumeMountBuilder vmBuilder = new io.fabric8.kubernetes.api.model.VolumeMountBuilder()
-                            .withName(volName);
-                            
-                    if (cm.subPath() && cm.key() != null && !cm.key().isBlank()) {
-                        String finalMountPath = cm.mountPath();
-                        if (finalMountPath.endsWith("/")) {
-                            finalMountPath += cm.key();
-                        } else if (!finalMountPath.endsWith("/" + cm.key())) {
-                            finalMountPath += "/" + cm.key();
-                        }
-                        
-                        vmBuilder.withMountPath(finalMountPath)
-                                 .withSubPath(cm.key());
-                    } else {
-                        vmBuilder.withMountPath(cm.mountPath());
-                    }
-                    
-                    k8sContainer.getVolumeMounts().add(vmBuilder.build());
-                }
-            }
-
-            // Add SecretMounts
-            if (workload.secretMounts() != null) {
-                for (com.csm.paas.domain.application.SecretMount sm : workload.secretMounts()) {
-                    if (sm.secretName() == null || sm.secretName().isBlank() || sm.mountPath() == null || sm.mountPath().isBlank()) {
-                        continue;
-                    }
-                    String volName = "secret-vol-" + secretVolIndex++;
-                    
-                    io.fabric8.kubernetes.api.model.SecretVolumeSourceBuilder sVolBuilder = new io.fabric8.kubernetes.api.model.SecretVolumeSourceBuilder()
-                            .withSecretName(sm.secretName());
-                    if (sm.defaultMode() != null) {
-                        sVolBuilder.withDefaultMode(sm.defaultMode());
-                    }
-                    if (sm.subPath() && sm.key() != null && !sm.key().isBlank()) {
-                        sVolBuilder.withItems(new io.fabric8.kubernetes.api.model.KeyToPathBuilder().withKey(sm.key()).withPath(sm.key()).build());
-                    }
-                    
-                    podSpec.getVolumes().add(new io.fabric8.kubernetes.api.model.VolumeBuilder()
-                            .withName(volName)
-                            .withSecret(sVolBuilder.build())
-                            .build());
-                            
-                    io.fabric8.kubernetes.api.model.VolumeMountBuilder vmBuilder = new io.fabric8.kubernetes.api.model.VolumeMountBuilder()
-                            .withName(volName);
-                            
-                    if (sm.subPath() && sm.key() != null && !sm.key().isBlank()) {
-                        String finalMountPath = sm.mountPath();
-                        if (finalMountPath.endsWith("/")) {
-                            finalMountPath += sm.key();
-                        } else if (!finalMountPath.endsWith("/" + sm.key())) {
-                            finalMountPath += "/" + sm.key();
-                        }
-                        
-                        vmBuilder.withMountPath(finalMountPath)
-                                 .withSubPath(sm.key());
-                    } else {
-                        vmBuilder.withMountPath(sm.mountPath());
-                    }
-                    
-                    k8sContainer.getVolumeMounts().add(vmBuilder.build());
-                }
-            }
-
-            // Deploy Workload Deployment
-            client.apps().deployments()
-                    .inNamespace(application.namespace())
-                    .resource(k8sDeployment)
-                    .createOrReplace();
-
+        for (ContainerSpec workload : service.containers()) {
+            Deployment k8sDeployment = queryHelper.getMapper().toK8sWorkloadDeployment(application, service, workload);
             String releaseName = workloadReleaseName(application.name(), service.name(), workload.name());
-            Map<String, String> workloadLabels = Map.of(
-                "paas.csm.com/app", application.name(),
-                "paas.csm.com/service", service.name(),
-                "paas.csm.com/workload", workload.name()
-            );
+            Map<String, String> labels = Map.of(
+                    LABEL_APP, application.name(),
+                    LABEL_SERVICE, service.name(),
+                    LABEL_WORKLOAD, workload.name());
 
-            // Create Service if enabled
-            if (workload.network() != null && Boolean.TRUE.equals(workload.network().enableService())) {
-                List<com.csm.paas.domain.application.ContainerPort> allPorts = workload.ports();
-                
-                boolean legacyNodePort = "NodePort".equals(workload.network().serviceType()) 
-                        && allPorts.stream().noneMatch(p -> Boolean.TRUE.equals(p.enableNodePort()));
+            deployWorkload(application, service, releaseName, labels, k8sDeployment,
+                    workload.network(), workload.scaling(), workload.ports(), List.of(workload));
+        }
+        cleanupStaleWorkloads(application, service);
+    }
 
-                List<com.csm.paas.domain.application.ContainerPort> nodePorts = allPorts.stream()
-                        .filter(p -> Boolean.TRUE.equals(p.enableNodePort()) || legacyNodePort)
-                        .collect(java.util.stream.Collectors.toList());
-                        
-                List<com.csm.paas.domain.application.ContainerPort> clusterIpPorts = allPorts.stream()
-                        .filter(p -> !nodePorts.contains(p))
-                        .collect(java.util.stream.Collectors.toList());
+    private void deployWorkload(Application application, ApplicationService service,
+                                String releaseName, Map<String, String> labels,
+                                Deployment k8sDeployment, NetworkSpec network,
+                                ScalingPolicy scaling, List<ContainerPort> allPorts,
+                                List<ContainerSpec> containerSpecs) {
+        String serviceReleaseName = application.name() + "-" + service.name();
+        Map<String, String> serviceLabels = Map.of(LABEL_APP, application.name(), LABEL_SERVICE, service.name());
+        String configMapName = serviceReleaseName + "-config";
+        String secretName = serviceReleaseName + "-secret";
 
-                // NodePort Service
-                if (!nodePorts.isEmpty()) {
-                    String svcName = clusterIpPorts.isEmpty() ? releaseName : releaseName + "-ext";
-                    List<io.fabric8.kubernetes.api.model.ServicePort> sps = nodePorts.stream()
-                            .map(p -> {
-                                io.fabric8.kubernetes.api.model.ServicePortBuilder builder = new io.fabric8.kubernetes.api.model.ServicePortBuilder()
-                                        .withName(p.protocol().toLowerCase() + "-" + p.port())
-                                        .withPort(p.port())
-                                        .withTargetPort(new io.fabric8.kubernetes.api.model.IntOrString(p.port()))
-                                        .withProtocol(p.protocol());
-                                if (p.nodePort() != null) {
-                                    builder.withNodePort(p.nodePort());
-                                }
-                                return builder.build();
-                            })
-                            .collect(java.util.stream.Collectors.toList());
+        boolean hasConfigs = service.config() != null
+                && service.config().configs() != null && !service.config().configs().isEmpty();
+        boolean hasSecrets = service.config() != null
+                && service.config().secrets() != null && !service.config().secrets().isEmpty();
 
-                    io.fabric8.kubernetes.api.model.Service svc = new io.fabric8.kubernetes.api.model.ServiceBuilder()
-                            .withNewMetadata()
-                            .withName(svcName)
-                            .withNamespace(application.namespace())
-                            .withLabels(workloadLabels)
-                            .endMetadata()
-                            .withNewSpec()
-                            .withType("NodePort")
-                            .withSelector(workloadLabels)
-                            .withPorts(sps)
-                            .endSpec()
-                            .build();
+        volumeManager.createConfigMap(application.namespace(), configMapName, serviceLabels,
+                hasConfigs ? service.config().configs() : null);
+        volumeManager.createSecret(application.namespace(), secretName, serviceLabels,
+                hasSecrets ? service.config().secrets() : null);
 
-                    client.services().inNamespace(application.namespace()).resource(svc).serverSideApply();
-                } else {
-                    client.services().inNamespace(application.namespace()).withName(releaseName + "-ext").delete();
-                }
-
-                // ClusterIP Service
-                if (!clusterIpPorts.isEmpty()) {
-                    String svcName = releaseName;
-                    List<io.fabric8.kubernetes.api.model.ServicePort> sps = clusterIpPorts.stream()
-                            .map(p -> new io.fabric8.kubernetes.api.model.ServicePortBuilder()
-                                    .withName(p.protocol().toLowerCase() + "-" + p.port())
-                                    .withPort(p.port())
-                                    .withTargetPort(new io.fabric8.kubernetes.api.model.IntOrString(p.port()))
-                                    .withProtocol(p.protocol())
-                                    .build())
-                            .collect(java.util.stream.Collectors.toList());
-
-                    io.fabric8.kubernetes.api.model.Service svc = new io.fabric8.kubernetes.api.model.ServiceBuilder()
-                            .withNewMetadata()
-                            .withName(svcName)
-                            .withNamespace(application.namespace())
-                            .withLabels(workloadLabels)
-                            .endMetadata()
-                            .withNewSpec()
-                            .withType("ClusterIP")
-                            .withSelector(workloadLabels)
-                            .withPorts(sps)
-                            .endSpec()
-                            .build();
-
-                    client.services().inNamespace(application.namespace()).resource(svc).serverSideApply();
-                } else if (!nodePorts.isEmpty()) {
-                    client.services().inNamespace(application.namespace()).withName(releaseName + "-ext").delete();
-                } else {
-                    client.services().inNamespace(application.namespace()).withName(releaseName).delete();
-                    client.services().inNamespace(application.namespace()).withName(releaseName + "-ext").delete();
-                }
-
-                // Create Ingress if enabled
-                if (Boolean.TRUE.equals(workload.network().enableIngress()) && workload.network().ingressDomain() != null && !workload.network().ingressDomain().isEmpty()) {
-                    int primaryPort = allPorts.isEmpty() ? 80 : allPorts.get(0).port();
-                    String targetSvcName = clusterIpPorts.isEmpty() ? releaseName : releaseName;
-
-                    io.fabric8.kubernetes.api.model.networking.v1.Ingress ingress = new io.fabric8.kubernetes.api.model.networking.v1.IngressBuilder()
-                            .withNewMetadata()
-                            .withName(releaseName)
-                            .withNamespace(application.namespace())
-                            .withLabels(workloadLabels)
-                            .endMetadata()
-                            .withNewSpec()
-                            .addNewRule()
-                            .withHost(workload.network().ingressDomain())
-                            .withNewHttp()
-                            .addNewPath()
-                            .withPath("/")
-                            .withPathType("Prefix")
-                            .withNewBackend()
-                            .withNewService()
-                            .withName(targetSvcName)
-                            .withNewPort().withNumber(primaryPort).endPort()
-                            .endService()
-                            .endBackend()
-                            .endPath()
-                            .endHttp()
-                            .endRule()
-                            .endSpec()
-                            .build();
-
-                    client.network().v1().ingresses().inNamespace(application.namespace()).resource(ingress).serverSideApply();
-                } else {
-                    client.network().v1().ingresses().inNamespace(application.namespace()).withName(releaseName).delete();
-                }
-            } else {
-                client.services().inNamespace(application.namespace()).withName(releaseName).delete();
-                client.services().inNamespace(application.namespace()).withName(releaseName + "-ext").delete();
-                client.network().v1().ingresses().inNamespace(application.namespace()).withName(releaseName).delete();
-            }
-
-            // Create/Update HPA
-            if (workload.scaling() != null && workload.scaling().targetCpuUtilization() != null) {
-                io.fabric8.kubernetes.api.model.autoscaling.v2.HorizontalPodAutoscaler hpa = new io.fabric8.kubernetes.api.model.autoscaling.v2.HorizontalPodAutoscalerBuilder()
-                        .withNewMetadata()
-                        .withName(releaseName + "-hpa")
-                        .withNamespace(application.namespace())
-                        .withLabels(workloadLabels)
-                        .endMetadata()
-                        .withNewSpec()
-                        .withNewScaleTargetRef()
-                        .withApiVersion("apps/v1")
-                        .withKind("Deployment")
-                        .withName(releaseName)
-                        .endScaleTargetRef()
-                        .withMinReplicas(workload.scaling().minReplicas())
-                        .withMaxReplicas(workload.scaling().maxReplicas())
-                        .addNewMetric()
-                        .withType("Resource")
-                        .withNewResource()
-                        .withName("cpu")
-                        .withNewTarget()
-                        .withType("Utilization")
-                        .withAverageUtilization(workload.scaling().targetCpuUtilization())
-                        .endTarget()
-                        .endResource()
-                        .endMetric()
-                        .endSpec()
-                        .build();
-                client.autoscaling().v2().horizontalPodAutoscalers().inNamespace(application.namespace()).resource(hpa).createOrReplace();
-            } else {
-                client.autoscaling().v2().horizontalPodAutoscalers().inNamespace(application.namespace()).withName(releaseName + "-hpa").delete();
-            }
+        PodSpec podSpec = k8sDeployment.getSpec().getTemplate().getSpec();
+        for (int i = 0; i < containerSpecs.size(); i++) {
+            Container k8sContainer = podSpec.getContainers().get(i);
+            ContainerSpec cSpec = containerSpecs.get(i);
+            volumeManager.injectEnvFrom(k8sContainer, configMapName, secretName, hasConfigs, hasSecrets);
+            volumeManager.applyVolumeMounts(podSpec, k8sContainer, cSpec.configMounts(), cSpec.secretMounts());
         }
 
-        // Clean up removed workloads
-        var existing = client.apps().deployments().inNamespace(application.namespace())
-            .withLabels(Map.of("paas.csm.com/app", application.name(), "paas.csm.com/service", service.name()))
-            .list()
-            .getItems()
-            .stream()
-            .filter(d -> d.getMetadata().getLabels() != null && d.getMetadata().getLabels().containsKey("paas.csm.com/workload"))
-            .collect(java.util.stream.Collectors.toList());
+        client.apps().deployments().inNamespace(application.namespace()).resource(k8sDeployment).createOrReplace();
+        log.info("创建 K8s Deployment: {}/{}", application.namespace(), k8sDeployment.getMetadata().getName());
+        applyNetworkResources(application.namespace(), releaseName, labels, network, allPorts);
+        applyScalingResource(application.namespace(), releaseName, labels, scaling);
+    }
 
-        java.util.Set<String> expectedWorkloads = service.containers().stream().map(com.csm.paas.domain.application.ContainerSpec::name).collect(java.util.stream.Collectors.toSet());
+    private void applyNetworkResources(String namespace, String releaseName,
+                                       Map<String, String> labels, NetworkSpec network,
+                                       List<ContainerPort> allPorts) {
+        if (network != null && Boolean.TRUE.equals(network.enableService())) {
+            serviceManager.createOrUpdateServices(namespace, releaseName, labels, labels, network, allPorts);
+            if (Boolean.TRUE.equals(network.enableIngress())
+                    && network.ingressDomain() != null && !network.ingressDomain().isEmpty()) {
+                int primaryPort = allPorts.isEmpty() ? 80 : allPorts.get(0).port();
+                ingressManager.createOrUpdateIngress(namespace, releaseName, labels,
+                        network.ingressDomain(), releaseName, primaryPort);
+            } else {
+                ingressManager.deleteIngress(namespace, releaseName);
+            }
+        } else {
+            serviceManager.deleteServices(namespace, releaseName);
+            ingressManager.deleteIngress(namespace, releaseName);
+        }
+    }
+
+    private void applyScalingResource(String namespace, String releaseName,
+                                      Map<String, String> labels, ScalingPolicy scaling) {
+        if (scaling != null && scaling.targetCpuUtilization() != null) {
+            hpaManager.createOrUpdateHPA(namespace, releaseName, labels, scaling);
+        } else {
+            hpaManager.deleteHPA(namespace, releaseName);
+        }
+    }
+
+    private void cleanupStaleWorkloads(Application application, ApplicationService service) {
+        List<Deployment> existing = client.apps().deployments()
+                .inNamespace(application.namespace())
+                .withLabels(Map.of(LABEL_APP, application.name(), LABEL_SERVICE, service.name()))
+                .list().getItems().stream()
+                .filter(d -> d.getMetadata().getLabels() != null
+                        && d.getMetadata().getLabels().containsKey(LABEL_WORKLOAD))
+                .collect(Collectors.toList());
+
+        Set<String> expected = service.containers().stream()
+                .map(ContainerSpec::name).collect(Collectors.toSet());
 
         for (Deployment d : existing) {
-            String wName = d.getMetadata().getLabels().get("paas.csm.com/workload");
-            if (!expectedWorkloads.contains(wName)) {
+            String wName = d.getMetadata().getLabels().get(LABEL_WORKLOAD);
+            if (!expected.contains(wName)) {
                 String releaseName = workloadReleaseName(application.name(), service.name(), wName);
                 client.apps().deployments().inNamespace(application.namespace()).withName(releaseName).delete();
-                client.services().inNamespace(application.namespace()).withName(releaseName).delete();
-                client.services().inNamespace(application.namespace()).withName(releaseName + "-ext").delete();
-                client.network().v1().ingresses().inNamespace(application.namespace()).withName(releaseName).delete();
-                client.autoscaling().v2().horizontalPodAutoscalers().inNamespace(application.namespace()).withName(releaseName + "-hpa").delete();
+                serviceManager.deleteServices(application.namespace(), releaseName);
+                ingressManager.deleteIngress(application.namespace(), releaseName);
+                hpaManager.deleteHPA(application.namespace(), releaseName);
             }
         }
+    }
+
+    private static String workloadReleaseName(String appName, String serviceName, String workloadName) {
+        return appName + "-" + serviceName + "-" + workloadName;
     }
 
     @Override
     public Optional<Application> findByNameAndNamespace(String name, String namespace) {
-        DeploymentList deployments = client.apps().deployments()
-                .inNamespace(namespace)
-                .withLabel("paas.csm.com/app", name)
-                .list();
-
-        if (deployments.getItems().isEmpty()) {
-            return Optional.empty();
-        }
-
-        Map<String, List<Deployment>> svcDeploymentsMap = new HashMap<>();
-        for (Deployment d : deployments.getItems()) {
-            var labels = d.getMetadata().getLabels();
-            if (labels == null) continue;
-            String svc = labels.get("paas.csm.com/service");
-            if (svc == null) continue;
-            svcDeploymentsMap.computeIfAbsent(svc, k -> new ArrayList<>()).add(d);
-        }
+        Map<String, List<Deployment>> svcMap = queryHelper.listDeploymentsByService(namespace, name);
+        if (svcMap.isEmpty()) return Optional.empty();
 
         List<ApplicationService> services = new ArrayList<>();
-        for (Map.Entry<String, List<Deployment>> entry : svcDeploymentsMap.entrySet()) {
-            String svcName = entry.getKey();
-            List<Deployment> svcDeployments = entry.getValue();
-            
-            boolean isWorkloadMode = svcDeployments.stream()
-                    .anyMatch(d -> d.getMetadata().getLabels().containsKey("paas.csm.com/workload"));
-                    
-            if (isWorkloadMode) {
-                List<com.csm.paas.domain.application.ContainerSpec> containers = svcDeployments.stream()
-                        .filter(d -> d.getMetadata().getLabels().containsKey("paas.csm.com/workload"))
-                        .map(mapper::toWorkloadContainerSpec)
-                        .collect(Collectors.toList());
-                
-                services.add(ApplicationService.restore(
-                        svcName, "1.0", "", 1,
-                        new com.csm.paas.domain.application.ScalingPolicy(1, 1, null, null),
-                        new com.csm.paas.domain.application.NetworkSpec(false, "ClusterIP", false, null),
-                        containers,
-                        new com.csm.paas.domain.application.SchedulingSpec(Map.of(), "", ""),
-                        null,
-                        com.csm.paas.domain.application.DeploymentStatus.RUNNING
-                ));
-            } else {
-                if (!svcDeployments.isEmpty()) {
-                    services.add(mapper.toApplicationService(svcDeployments.get(0)));
-                }
-            }
-        }
-
+        svcMap.forEach((svcName, deps) -> services.add(queryHelper.buildServiceFromDeployments(svcName, deps)));
         return Optional.of(Application.restore(name, namespace, "", services));
     }
 
     @Override
     public List<Application> findByNamespace(String namespace) {
-        DeploymentList deployments = client.apps().deployments()
-                .inNamespace(namespace)
-                .withLabel("managed-by", "paas-platform")
-                .list();
-
-        Map<String, Map<String, List<Deployment>>> appServiceDeployments = new HashMap<>();
-        for (Deployment d : deployments.getItems()) {
-            var labels = d.getMetadata().getLabels();
-            if (labels == null) continue;
-            String app = labels.get("paas.csm.com/app");
-            String svc = labels.get("paas.csm.com/service");
-            if (app == null || svc == null) continue;
-            appServiceDeployments.computeIfAbsent(app, k -> new HashMap<>())
-                .computeIfAbsent(svc, k -> new ArrayList<>())
-                .add(d);
-        }
-
+        Map<String, Map<String, List<Deployment>>> appMap = queryHelper.listDeploymentsByAppAndService(namespace);
         List<Application> apps = new ArrayList<>();
-        for (Map.Entry<String, Map<String, List<Deployment>>> appEntry : appServiceDeployments.entrySet()) {
-            String appName = appEntry.getKey();
+        appMap.forEach((appName, svcMap) -> {
             List<ApplicationService> services = new ArrayList<>();
-            
-            for (Map.Entry<String, List<Deployment>> svcEntry : appEntry.getValue().entrySet()) {
-                String svcName = svcEntry.getKey();
-                List<Deployment> svcDeployments = svcEntry.getValue();
-                
-                boolean isWorkloadMode = svcDeployments.stream()
-                        .anyMatch(d -> d.getMetadata().getLabels().containsKey("paas.csm.com/workload"));
-                        
-                if (isWorkloadMode) {
-                    List<com.csm.paas.domain.application.ContainerSpec> containers = svcDeployments.stream()
-                            .filter(d -> d.getMetadata().getLabels().containsKey("paas.csm.com/workload"))
-                            .map(mapper::toWorkloadContainerSpec)
-                            .collect(Collectors.toList());
-                    
-                    services.add(ApplicationService.restore(
-                            svcName, "1.0", "", 1,
-                            new com.csm.paas.domain.application.ScalingPolicy(1, 1, null, null),
-                            new com.csm.paas.domain.application.NetworkSpec(false, "ClusterIP", false, null),
-                            containers,
-                            new com.csm.paas.domain.application.SchedulingSpec(Map.of(), "", ""),
-                            null,
-                            com.csm.paas.domain.application.DeploymentStatus.RUNNING
-                    ));
-                } else {
-                    if (!svcDeployments.isEmpty()) {
-                        services.add(mapper.toApplicationService(svcDeployments.get(0)));
-                    }
-                }
-            }
+            svcMap.forEach((svcName, deps) -> services.add(queryHelper.buildServiceFromDeployments(svcName, deps)));
             apps.add(Application.restore(appName, namespace, "", services));
-        }
+        });
         return apps;
     }
 
     @Override
     public void delete(String name, String namespace) {
-        Map<String, String> labels = Map.of("paas.csm.com/app", name);
-        
+        log.warn("删除 K8s 资源: {}/{}", namespace, name);
+        Map<String, String> labels = Map.of(LABEL_APP, name);
         client.apps().deployments().inNamespace(namespace).withLabels(labels).delete();
         client.configMaps().inNamespace(namespace).withLabels(labels).delete();
         client.secrets().inNamespace(namespace).withLabels(labels).delete();
         client.autoscaling().v2().horizontalPodAutoscalers().inNamespace(namespace).withLabels(labels).delete();
         client.services().inNamespace(namespace).withLabels(labels).delete();
         client.network().v1().ingresses().inNamespace(namespace).withLabels(labels).delete();
+    }
+
+    @Override
+    public void scaleWorkload(String namespace, String appName, String serviceName,
+                              String workloadName, int replicas) {
+        client.apps().deployments().inNamespace(namespace)
+                .withName(workloadReleaseName(appName, serviceName, workloadName)).scale(replicas);
+    }
+
+    @Override
+    public void updateWorkloadImage(String namespace, String appName, String serviceName,
+                                    String workloadName, String image) {
+        client.apps().deployments().inNamespace(namespace)
+                .withName(workloadReleaseName(appName, serviceName, workloadName))
+                .rolling().updateImage(Map.of(workloadName, image));
+    }
+
+    @Override
+    public void restart(String namespace, String name) {
+        client.apps().deployments().inNamespace(namespace).withLabel(LABEL_APP, name).list().getItems()
+                .forEach(d -> client.apps().deployments().inNamespace(namespace)
+                        .withName(d.getMetadata().getName()).rolling().restart());
+    }
+
+    @Override
+    public void restartWorkload(String namespace, String appName, String serviceName, String workloadName) {
+        client.apps().deployments().inNamespace(namespace)
+                .withName(workloadReleaseName(appName, serviceName, workloadName)).rolling().restart();
+    }
+
+    @Override
+    public void rollback(String namespace, String name) {
+        client.apps().deployments().inNamespace(namespace).withLabel(LABEL_APP, name).list().getItems()
+                .forEach(d -> client.apps().deployments().inNamespace(namespace)
+                        .withName(d.getMetadata().getName()).rolling().undo());
+    }
+
+    @Override
+    public void rollbackWorkload(String namespace, String appName, String serviceName, String workloadName) {
+        client.apps().deployments().inNamespace(namespace)
+                .withName(workloadReleaseName(appName, serviceName, workloadName)).rolling().undo();
+    }
+
+    @Override
+    public String getApplicationYaml(String namespace, String name) {
+        return queryHelper.exportApplicationYaml(namespace, name);
+    }
+
+    @Override
+    public String getWorkloadYaml(String namespace, String name, String serviceName, String workloadName) {
+        return queryHelper.exportWorkloadYaml(namespace, name, serviceName, workloadName);
+    }
+
+    @Override
+    public String getApplicationLogs(String namespace, String appName, int tailLines) {
+        PodList pods = client.pods().inNamespace(namespace).withLabel(LABEL_APP, appName).list();
+        if (pods.getItems().isEmpty()) {
+            throw new com.csm.paas.application.service.PodNotFoundException("No pods found for application");
+        }
+        Pod firstPod = pods.getItems().get(0);
+        return client.pods().inNamespace(namespace)
+                .withName(firstPod.getMetadata().getName()).tailingLines(tailLines).getLog();
     }
 }

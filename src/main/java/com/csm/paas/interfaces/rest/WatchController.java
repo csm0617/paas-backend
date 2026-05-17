@@ -1,8 +1,9 @@
 package com.csm.paas.interfaces.rest;
 
+import com.csm.paas.infrastructure.k8s.service.K8sWatchService;
 import io.fabric8.kubernetes.api.model.Pod;
 import io.fabric8.kubernetes.api.model.apps.Deployment;
-import io.fabric8.kubernetes.client.KubernetesClient;
+import io.fabric8.kubernetes.client.Watch;
 import io.fabric8.kubernetes.client.Watcher;
 import io.fabric8.kubernetes.client.WatcherException;
 import org.slf4j.Logger;
@@ -15,9 +16,10 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 @RestController
@@ -25,21 +27,27 @@ import java.util.concurrent.TimeUnit;
 public class WatchController {
 
     private static final Logger log = LoggerFactory.getLogger(WatchController.class);
-    private final KubernetesClient kubernetesClient;
-    private final ExecutorService executor = Executors.newCachedThreadPool();
-    private final ScheduledExecutorService heartbeatExecutor = Executors.newSingleThreadScheduledExecutor();
+    private static final int MAX_WATCH_THREADS = 32;
+    private static final int WATCH_QUEUE_CAPACITY = 64;
 
-    public WatchController(KubernetesClient kubernetesClient) {
-        this.kubernetesClient = kubernetesClient;
+    private final K8sWatchService k8sWatchService;
+    private final ExecutorService executor = new ThreadPoolExecutor(
+            4, MAX_WATCH_THREADS, 60L, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(WATCH_QUEUE_CAPACITY),
+            new ThreadPoolExecutor.CallerRunsPolicy()
+    );
+    private final ScheduledExecutorService heartbeatExecutor = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+
+    public WatchController(K8sWatchService k8sWatchService) {
+        this.k8sWatchService = k8sWatchService;
     }
 
     @GetMapping(path = "/namespaces/{namespace}", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter watchNamespace(@PathVariable String namespace) {
-        SseEmitter emitter = new SseEmitter(3600000L); // 1 hour timeout
-        
+        SseEmitter emitter = new SseEmitter(3600000L);
+
         executor.execute(() -> {
             try {
-                // Periodically send ping to detect client disconnect early
                 var heartbeatTask = heartbeatExecutor.scheduleAtFixedRate(() -> {
                     try {
                         emitter.send(SseEmitter.event().comment("ping"));
@@ -48,12 +56,12 @@ public class WatchController {
                     }
                 }, 10, 10, TimeUnit.SECONDS);
 
-                var podWatch = kubernetesClient.pods().inNamespace(namespace).watch(new Watcher<Pod>() {
+                Watch podWatch = k8sWatchService.watchPods(namespace, new Watcher<Pod>() {
                     @Override
                     public void eventReceived(Action action, Pod pod) {
                         try {
-                            String msg = String.format("{\"type\":\"pod\", \"action\":\"%s\", \"name\":\"%s\", \"phase\":\"%s\"}", 
-                                action.name(), 
+                            String msg = String.format("{\"type\":\"pod\", \"action\":\"%s\", \"name\":\"%s\", \"phase\":\"%s\"}",
+                                action.name(),
                                 pod.getMetadata().getName(),
                                 pod.getStatus() != null ? pod.getStatus().getPhase() : "Unknown");
                             emitter.send(SseEmitter.event().data(msg));
@@ -73,7 +81,7 @@ public class WatchController {
                     }
                 });
 
-                var deployWatch = kubernetesClient.apps().deployments().inNamespace(namespace).watch(new Watcher<Deployment>() {
+                Watch deployWatch = k8sWatchService.watchDeployments(namespace, new Watcher<Deployment>() {
                     @Override
                     public void eventReceived(Action action, Deployment dep) {
                         try {
@@ -98,14 +106,14 @@ public class WatchController {
                     podWatch.close();
                     deployWatch.close();
                 });
-                
+
                 emitter.onTimeout(() -> {
                     heartbeatTask.cancel(true);
                     podWatch.close();
                     deployWatch.close();
                     emitter.complete();
                 });
-                
+
                 emitter.onError((e) -> {
                     heartbeatTask.cancel(true);
                     podWatch.close();

@@ -4,6 +4,8 @@ import com.csm.paas.domain.event.EventRepository;
 import com.csm.paas.domain.event.K8sEvent;
 import io.fabric8.kubernetes.api.model.Event;
 import io.fabric8.kubernetes.client.KubernetesClient;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
@@ -14,6 +16,8 @@ import java.util.stream.Collectors;
 
 @Repository
 public class K8sEventRepositoryImpl implements EventRepository {
+
+    private static final Logger log = LoggerFactory.getLogger(K8sEventRepositoryImpl.class);
 
     private final KubernetesClient kubernetesClient;
 
@@ -69,11 +73,13 @@ public class K8sEventRepositoryImpl implements EventRepository {
         }
         try {
             return Instant.parse(timestamp);
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            log.warn("解析时间戳失败(Instant): {}", timestamp, e);
         }
         try {
             return OffsetDateTime.parse(timestamp).toInstant();
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            log.warn("解析时间戳失败(OffsetDateTime): {}", timestamp, e);
         }
         return null;
     }

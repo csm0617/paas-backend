@@ -104,11 +104,10 @@ public class ApplicationController {
         List<Application> deployments = repository.findByNamespace(namespace);
         List<Map<String, Object>> result = deployments.stream().map(d -> {
             Map<String, Object> item = new HashMap<>();
-            item.put("id", "legacy-id"); // Application doesn't have id anymore, using placeholder
+            item.put("id", "legacy-id");
             item.put("name", d.name());
             item.put("namespace", d.namespace());
-            item.put("services", d.services()); // Return full services tree
-            // Legacy fallback fields for UI compatibility
+            item.put("services", d.services());
             if (!d.services().isEmpty()) {
                 var svc = d.services().get(0);
                 if (!svc.containers().isEmpty()) {
@@ -121,7 +120,7 @@ public class ApplicationController {
         }).collect(Collectors.toList());
         return Result.success(result);
     }
-    
+
     @GetMapping("/deployments/{namespace}/{name}/yaml")
     public Result<String> getYaml(@PathVariable String namespace, @PathVariable String name) {
         String yaml = appService.getApplicationYaml(namespace, name);
@@ -132,13 +131,13 @@ public class ApplicationController {
     public Result<String> getWorkloadYaml(@PathVariable String namespace, @PathVariable String name, @PathVariable String serviceName, @PathVariable String workloadName) {
         return Result.success(appService.getWorkloadYaml(namespace, name, serviceName, workloadName));
     }
-    
+
     @GetMapping("/deployments/{namespace}/{name}/logs")
     public Result<String> getLogs(@PathVariable String namespace, @PathVariable String name, @RequestParam(defaultValue = "100") int tailLines) {
         String logs = appService.getApplicationLogs(namespace, name, tailLines);
         return Result.success(logs);
     }
-    
+
     @GetMapping("/deployments/{namespace}/{name}/terminal")
     public Result<String> getTerminalUrl(
             @PathVariable String namespace,
@@ -146,17 +145,12 @@ public class ApplicationController {
             @RequestParam String podName,
             HttpServletRequest request
     ) {
-        String scheme = request.isSecure() ? "wss" : "ws";
-        String host = request.getServerName();
-        int port = request.getServerPort();
-        boolean isDefaultPort = ("ws".equals(scheme) && port == 80) || ("wss".equals(scheme) && port == 443);
-        String portPart = isDefaultPort ? "" : ":" + port;
-        return Result.success(String.format("%s://%s%s/api/v1/ws/pods/terminal/%s/%s", scheme, host, portPart, namespace, podName));
+        return Result.success(WebSocketUrlBuilder.buildTerminalUrl(request, namespace, podName));
     }
 
     @GetMapping("/ports/check-nodeport")
-    public Result<Boolean> checkNodePort(@RequestParam int port) {
-        boolean available = appService.isNodePortAvailable(port);
+    public Result<Boolean> checkNodePort(@RequestParam String namespace, @RequestParam int port) {
+        boolean available = appService.isNodePortAvailable(namespace, port);
         return Result.success(available);
     }
 }

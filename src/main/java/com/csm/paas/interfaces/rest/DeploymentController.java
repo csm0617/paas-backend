@@ -3,9 +3,11 @@ package com.csm.paas.interfaces.rest;
 import com.csm.paas.application.dto.CreateDeploymentCommand;
 import com.csm.paas.application.service.DeploymentAppService;
 import com.csm.paas.domain.deployment.K8sDeployment;
+import com.csm.paas.interfaces.rest.dto.DeploymentResponse;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api/v1/namespaces/{namespace}/deployments")
@@ -18,18 +20,23 @@ public class DeploymentController {
     }
 
     @GetMapping
-    public Result<List<K8sDeployment>> list(@PathVariable String namespace) {
-        return Result.success(deploymentAppService.list(namespace));
+    public Result<List<DeploymentResponse>> list(@PathVariable String namespace) {
+        List<DeploymentResponse> list = deploymentAppService.list(namespace).stream()
+                .map(DeploymentResponse::from)
+                .collect(Collectors.toList());
+        return Result.success(list);
     }
 
     @GetMapping("/{name}")
-    public Result<K8sDeployment> get(@PathVariable String namespace, @PathVariable String name) {
-        return Result.success(deploymentAppService.get(namespace, name));
+    public Result<DeploymentResponse> get(@PathVariable String namespace, @PathVariable String name) {
+        K8sDeployment dep = deploymentAppService.get(namespace, name);
+        return Result.success(DeploymentResponse.from(dep));
     }
 
     @PostMapping
-    public Result<K8sDeployment> create(@PathVariable String namespace, @RequestBody CreateDeploymentCommand command) {
-        return Result.success(deploymentAppService.create(namespace, command));
+    public Result<DeploymentResponse> create(@PathVariable String namespace, @RequestBody CreateDeploymentCommand command) {
+        K8sDeployment dep = deploymentAppService.create(namespace, command);
+        return Result.success(DeploymentResponse.from(dep));
     }
 
     @DeleteMapping("/{name}")

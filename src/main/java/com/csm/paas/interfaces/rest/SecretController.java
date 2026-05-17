@@ -2,9 +2,12 @@ package com.csm.paas.interfaces.rest;
 
 import com.csm.paas.application.service.SecretAppService;
 import com.csm.paas.domain.secret.K8sSecret;
+import com.csm.paas.interfaces.rest.dto.SecretResponse;
+import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api/v1/namespaces/{namespace}/secrets")
@@ -17,24 +20,27 @@ public class SecretController {
     }
 
     @GetMapping
-    public Result<List<K8sSecret>> list(@PathVariable String namespace) {
-        return Result.success(secretAppService.listSecrets(namespace));
+    public Result<List<SecretResponse>> list(@PathVariable String namespace) {
+        List<SecretResponse> list = secretAppService.listSecrets(namespace).stream()
+                .map(SecretResponse::from)
+                .collect(Collectors.toList());
+        return Result.success(list);
     }
 
     @GetMapping("/{name}")
-    public Result<K8sSecret> get(@PathVariable String namespace, @PathVariable String name) {
-        return Result.success(secretAppService.getSecret(namespace, name));
+    public Result<SecretResponse> get(@PathVariable String namespace, @PathVariable String name) {
+        return Result.success(SecretResponse.from(secretAppService.getSecret(namespace, name)));
     }
 
     @PostMapping
-    public Result<K8sSecret> create(@PathVariable String namespace, @RequestBody K8sSecret secret) {
-        return Result.success(secretAppService.createSecret(namespace, secret));
+    public Result<SecretResponse> create(@PathVariable String namespace, @Valid @RequestBody K8sSecret secret) {
+        return Result.success(SecretResponse.from(secretAppService.createSecret(namespace, secret)));
     }
 
     @PutMapping("/{name}")
-    public Result<K8sSecret> update(@PathVariable String namespace, @PathVariable String name, @RequestBody K8sSecret secret) {
+    public Result<SecretResponse> update(@PathVariable String namespace, @PathVariable String name, @RequestBody K8sSecret secret) {
         secret.setName(name);
-        return Result.success(secretAppService.updateSecret(namespace, secret));
+        return Result.success(SecretResponse.from(secretAppService.updateSecret(namespace, secret)));
     }
 
     @DeleteMapping("/{name}")

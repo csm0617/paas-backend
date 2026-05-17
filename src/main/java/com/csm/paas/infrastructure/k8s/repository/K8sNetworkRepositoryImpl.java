@@ -1,13 +1,22 @@
 package com.csm.paas.infrastructure.k8s.repository;
 
-import com.csm.paas.application.dto.CreateIngressCommand;
-import com.csm.paas.application.dto.CreateServiceCommand;
+import com.csm.paas.domain.network.IngressSpec;
 import com.csm.paas.domain.network.K8sIngress;
 import com.csm.paas.domain.network.K8sService;
 import com.csm.paas.domain.network.NetworkRepository;
-import io.fabric8.kubernetes.api.model.*;
-import io.fabric8.kubernetes.api.model.networking.v1.*;
+import com.csm.paas.domain.network.ServiceSpec;
+import io.fabric8.kubernetes.api.model.IntOrString;
+import io.fabric8.kubernetes.api.model.Service;
+import io.fabric8.kubernetes.api.model.ServiceBuilder;
+import io.fabric8.kubernetes.api.model.ServicePortBuilder;
+import io.fabric8.kubernetes.api.model.StatusDetails;
+import io.fabric8.kubernetes.api.model.networking.v1.Ingress;
+import io.fabric8.kubernetes.api.model.networking.v1.IngressBuilder;
+import io.fabric8.kubernetes.api.model.networking.v1.IngressRule;
+import io.fabric8.kubernetes.api.model.networking.v1.IngressRuleBuilder;
 import io.fabric8.kubernetes.client.KubernetesClient;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Repository;
 
 import java.util.ArrayList;
@@ -18,6 +27,8 @@ import java.util.stream.Collectors;
 
 @Repository
 public class K8sNetworkRepositoryImpl implements NetworkRepository {
+
+    private static final Logger log = LoggerFactory.getLogger(K8sNetworkRepositoryImpl.class);
 
     private final KubernetesClient kubernetesClient;
 
@@ -42,10 +53,10 @@ public class K8sNetworkRepositoryImpl implements NetworkRepository {
     }
 
     @Override
-    public K8sService createService(String namespace, CreateServiceCommand command) {
-        List<ServicePort> k8sPorts = new ArrayList<>();
-        if (command.getPorts() != null) {
-            for (K8sService.ServicePort sp : command.getPorts()) {
+    public K8sService createService(String namespace, ServiceSpec spec) {
+        List<io.fabric8.kubernetes.api.model.ServicePort> k8sPorts = new ArrayList<>();
+        if (spec.ports() != null) {
+            for (K8sService.ServicePort sp : spec.ports()) {
                 ServicePortBuilder builder = new ServicePortBuilder()
                         .withName(sp.getName())
                         .withPort(sp.getPort())
@@ -62,24 +73,45 @@ public class K8sNetworkRepositoryImpl implements NetworkRepository {
 
         Service service = new ServiceBuilder()
                 .withNewMetadata()
-                    .withName(command.getName())
+                    .withName(spec.name())
                     .withNamespace(namespace)
                 .endMetadata()
                 .withNewSpec()
-                    .withType(command.getType() != null ? command.getType() : "ClusterIP")
-                    .withSelector(command.getSelector())
+                    .withType(spec.type() != null ? spec.type() : "ClusterIP")
+                    .withSelector(spec.selector())
                     .addAllToPorts(k8sPorts)
                 .endSpec()
                 .build();
 
         Service createdService = kubernetesClient.services().inNamespace(namespace).resource(service).create();
+        log.info("创建 K8s Service: {}/{}", namespace, spec.name());
         return mapToDomainService(createdService);
     }
 
     @Override
     public boolean deleteService(String namespace, String name) {
+        log.warn("删除 K8s Service: {}/{}", namespace, name);
         List<StatusDetails> statuses = kubernetesClient.services().inNamespace(namespace).withName(name).delete();
         return statuses != null && !statuses.isEmpty();
+    }
+
+    @Override
+    public boolean isNodePortAvailable(String namespace, int nodePort) {
+        List<Service> services = kubernetesClient.services()
+                .inNamespace(namespace)
+                .list()
+                .getItems();
+
+        for (Service svc : services) {
+            if (svc.getSpec() != null && "NodePort".equals(svc.getSpec().getType()) && svc.getSpec().getPorts() != null) {
+                for (io.fabric8.kubernetes.api.model.ServicePort port : svc.getSpec().getPorts()) {
+                    if (port.getNodePort() != null && port.getNodePort() == nodePort) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
     }
 
     @Override
@@ -99,21 +131,21 @@ public class K8sNetworkRepositoryImpl implements NetworkRepository {
     }
 
     @Override
-    public K8sIngress createIngress(String namespace, CreateIngressCommand command) {
+    public K8sIngress createIngress(String namespace, IngressSpec spec) {
         List<IngressRule> ingressRules = new ArrayList<>();
-        if (command.getRules() != null) {
-            for (CreateIngressCommand.IngressRuleDto ruleDto : command.getRules()) {
+        if (spec.rules() != null) {
+            for (IngressSpec.IngressRuleSpec ruleSpec : spec.rules()) {
                 IngressRule rule = new IngressRuleBuilder()
-                        .withHost(ruleDto.getHost())
+                        .withHost(ruleSpec.host())
                         .withNewHttp()
                             .addNewPath()
-                                .withPath(ruleDto.getPath())
-                                .withPathType(ruleDto.getPathType() != null ? ruleDto.getPathType() : "Prefix")
+                                .withPath(ruleSpec.path())
+                                .withPathType(ruleSpec.pathType() != null ? ruleSpec.pathType() : "Prefix")
                                 .withNewBackend()
                                     .withNewService()
-                                        .withName(ruleDto.getServiceName())
+                                        .withName(ruleSpec.serviceName())
                                         .withNewPort()
-                                            .withNumber(ruleDto.getServicePort())
+                                            .withNumber(ruleSpec.servicePort())
                                         .endPort()
                                     .endService()
                                 .endBackend()
@@ -126,7 +158,7 @@ public class K8sNetworkRepositoryImpl implements NetworkRepository {
 
         Ingress ingress = new IngressBuilder()
                 .withNewMetadata()
-                    .withName(command.getName())
+                    .withName(spec.name())
                     .withNamespace(namespace)
                 .endMetadata()
                 .withNewSpec()
@@ -135,11 +167,13 @@ public class K8sNetworkRepositoryImpl implements NetworkRepository {
                 .build();
 
         Ingress createdIngress = kubernetesClient.network().v1().ingresses().inNamespace(namespace).resource(ingress).create();
+        log.info("创建 K8s Ingress: {}/{}", namespace, spec.name());
         return mapToDomainIngress(createdIngress);
     }
 
     @Override
     public boolean deleteIngress(String namespace, String name) {
+        log.warn("删除 K8s Ingress: {}/{}", namespace, name);
         List<StatusDetails> statuses = kubernetesClient.network().v1().ingresses().inNamespace(namespace).withName(name).delete();
         return statuses != null && !statuses.isEmpty();
     }
@@ -182,7 +216,7 @@ public class K8sNetworkRepositoryImpl implements NetworkRepository {
             ingress.setName(k8sIngress.getMetadata().getName());
             ingress.setNamespace(k8sIngress.getMetadata().getNamespace());
         }
-        
+
         List<String> hosts = new ArrayList<>();
         List<String> paths = new ArrayList<>();
         List<String> lbIps = new ArrayList<>();
@@ -193,7 +227,7 @@ public class K8sNetworkRepositoryImpl implements NetworkRepository {
                     hosts.add(rule.getHost());
                 }
                 if (rule.getHttp() != null && rule.getHttp().getPaths() != null) {
-                    for (HTTPIngressPath path : rule.getHttp().getPaths()) {
+                    for (io.fabric8.kubernetes.api.model.networking.v1.HTTPIngressPath path : rule.getHttp().getPaths()) {
                         if (path.getPath() != null) {
                             paths.add(path.getPath());
                         }
@@ -204,9 +238,9 @@ public class K8sNetworkRepositoryImpl implements NetworkRepository {
         ingress.setHosts(hosts);
         ingress.setPaths(paths);
 
-        if (k8sIngress.getStatus() != null && k8sIngress.getStatus().getLoadBalancer() != null 
+        if (k8sIngress.getStatus() != null && k8sIngress.getStatus().getLoadBalancer() != null
                 && k8sIngress.getStatus().getLoadBalancer().getIngress() != null) {
-            for (IngressLoadBalancerIngress lb : k8sIngress.getStatus().getLoadBalancer().getIngress()) {
+            for (io.fabric8.kubernetes.api.model.networking.v1.IngressLoadBalancerIngress lb : k8sIngress.getStatus().getLoadBalancer().getIngress()) {
                 if (lb.getIp() != null) {
                     lbIps.add(lb.getIp());
                 }

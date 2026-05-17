@@ -1,6 +1,10 @@
 package com.csm.paas.infrastructure.k8s.repository;
 
 import com.csm.paas.domain.application.*;
+import com.csm.paas.infrastructure.k8s.manager.K8sHPAManager;
+import com.csm.paas.infrastructure.k8s.manager.K8sIngressManager;
+import com.csm.paas.infrastructure.k8s.manager.K8sServiceManager;
+import com.csm.paas.infrastructure.k8s.manager.K8sVolumeManager;
 import com.csm.paas.infrastructure.k8s.mapper.DeploymentMapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.fabric8.kubernetes.api.model.ServiceBuilder;
@@ -23,7 +27,12 @@ class K8sApplicationDeploymentRepositoryWorkloadTest {
 
     @BeforeEach
     void setUp() {
-        repo = new K8sApplicationDeploymentRepository(client, new DeploymentMapper(new ObjectMapper()));
+        DeploymentMapper mapper = new DeploymentMapper(new ObjectMapper());
+        K8sVolumeManager volumeManager = new K8sVolumeManager(client);
+        K8sServiceManager serviceManager = new K8sServiceManager(client);
+        K8sIngressManager ingressManager = new K8sIngressManager(client);
+        K8sHPAManager hpaManager = new K8sHPAManager(client);
+        repo = new K8sApplicationDeploymentRepository(client, mapper, volumeManager, serviceManager, ingressManager, hpaManager);
     }
 
     @Test

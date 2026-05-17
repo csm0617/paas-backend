@@ -1,13 +1,13 @@
 package com.csm.paas.infrastructure.k8s.repository;
 
 import com.csm.paas.domain.secret.K8sSecret;
+import com.csm.paas.domain.secret.SecretNotFoundException;
 import com.csm.paas.domain.secret.SecretRepository;
 import io.fabric8.kubernetes.api.model.Secret;
 import io.fabric8.kubernetes.api.model.SecretBuilder;
 import io.fabric8.kubernetes.client.KubernetesClient;
 import org.springframework.stereotype.Repository;
 
-import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -33,26 +33,19 @@ public class K8sSecretRepository implements SecretRepository {
     public K8sSecret get(String namespace, String name) {
         Secret secret = client.secrets().inNamespace(namespace).withName(name).get();
         if (secret == null) {
-            throw new RuntimeException("Secret not found: " + name);
+            throw new SecretNotFoundException(name, namespace);
         }
         return mapToDomain(secret);
     }
 
     @Override
     public K8sSecret create(String namespace, K8sSecret secret) {
-        Map<String, String> encodedData = new HashMap<>();
-        if (secret.getData() != null) {
-            secret.getData().forEach((k, v) -> {
-                encodedData.put(k, Base64.getEncoder().encodeToString(v.getBytes()));
-            });
-        }
-        
         Secret k8sSecret = new SecretBuilder()
                 .withNewMetadata()
                 .withName(secret.getName())
                 .withNamespace(namespace)
                 .endMetadata()
-                .withData(encodedData)
+                .withStringData(secret.getData())
                 .withType("Opaque")
                 .build();
 
@@ -62,19 +55,12 @@ public class K8sSecretRepository implements SecretRepository {
 
     @Override
     public K8sSecret update(String namespace, K8sSecret secret) {
-        Map<String, String> encodedData = new HashMap<>();
-        if (secret.getData() != null) {
-            secret.getData().forEach((k, v) -> {
-                encodedData.put(k, Base64.getEncoder().encodeToString(v.getBytes()));
-            });
-        }
-        
         Secret k8sSecret = new SecretBuilder()
                 .withNewMetadata()
                 .withName(secret.getName())
                 .withNamespace(namespace)
                 .endMetadata()
-                .withData(encodedData)
+                .withStringData(secret.getData())
                 .withType("Opaque")
                 .build();
 
@@ -88,21 +74,15 @@ public class K8sSecretRepository implements SecretRepository {
     }
 
     private K8sSecret mapToDomain(Secret secret) {
-        Map<String, String> decodedData = new HashMap<>();
+        Map<String, String> maskedData = new HashMap<>();
         if (secret.getData() != null) {
-            secret.getData().forEach((k, v) -> {
-                try {
-                    decodedData.put(k, new String(Base64.getDecoder().decode(v)));
-                } catch (IllegalArgumentException e) {
-                    decodedData.put(k, "<binary data>");
-                }
-            });
+            secret.getData().forEach((k, v) -> maskedData.put(k, "******"));
         }
 
         return new K8sSecret(
                 secret.getMetadata().getName(),
                 secret.getMetadata().getNamespace(),
-                decodedData,
+                maskedData,
                 secret.getMetadata().getCreationTimestamp()
         );
     }

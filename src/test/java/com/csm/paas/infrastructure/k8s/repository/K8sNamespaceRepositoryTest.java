@@ -29,11 +29,8 @@ class K8sNamespaceRepositoryTest {
 
     @Test
     void testSave() {
-        Namespace domainNs = new Namespace();
-        domainNs.setName("test-ns");
-        domainNs.setLabels(Map.of("env", "test"));
+        Namespace domainNs = new Namespace("test-ns", null, Map.of("env", "test"), null, null, null);
 
-        // Mock ServerSideApply response
         io.fabric8.kubernetes.api.model.Namespace appliedNs = new NamespaceBuilder()
                 .withNewMetadata()
                 .withName("test-ns")
@@ -43,7 +40,7 @@ class K8sNamespaceRepositoryTest {
                 .withPhase("Active")
                 .endStatus()
                 .build();
-        
+
         server.expect().patch().withPath("/api/v1/namespaces/test-ns?fieldManager=fabric8")
                 .andReturn(200, appliedNs)
                 .always();
@@ -51,9 +48,9 @@ class K8sNamespaceRepositoryTest {
         Namespace result = repository.save(domainNs);
 
         assertNotNull(result);
-        assertEquals("test-ns", result.getName());
-        assertEquals("test", result.getLabels().get("env"));
-        assertEquals("Active", result.getStatus());
+        assertEquals("test-ns", result.name());
+        assertEquals("test", result.labels().get("env"));
+        assertEquals("Active", result.status());
     }
 
     @Test
@@ -71,7 +68,7 @@ class K8sNamespaceRepositoryTest {
         Optional<Namespace> result = repository.findByName("existing-ns");
 
         assertTrue(result.isPresent());
-        assertEquals("existing-ns", result.get().getName());
+        assertEquals("existing-ns", result.get().name());
     }
 
     @Test
@@ -102,8 +99,8 @@ class K8sNamespaceRepositoryTest {
         List<Namespace> result = repository.findAll();
 
         assertEquals(2, result.size());
-        assertEquals("ns1", result.get(0).getName());
-        assertEquals("ns2", result.get(1).getName());
+        assertEquals("ns1", result.get(0).name());
+        assertEquals("ns2", result.get(1).name());
     }
 
     @Test

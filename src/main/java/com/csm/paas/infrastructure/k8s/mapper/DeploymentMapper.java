@@ -17,6 +17,8 @@ import io.fabric8.kubernetes.api.model.ResourceRequirementsBuilder;
 import io.fabric8.kubernetes.api.model.Toleration;
 import io.fabric8.kubernetes.api.model.apps.Deployment;
 import io.fabric8.kubernetes.api.model.apps.DeploymentBuilder;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.util.HashMap;
@@ -26,6 +28,8 @@ import java.util.stream.Collectors;
 
 @Component
 public class DeploymentMapper {
+
+    private static final Logger log = LoggerFactory.getLogger(DeploymentMapper.class);
 
     private static final String LABEL_DEPLOYMENT_ID = "paas.deployment.id";
     private static final String LABEL_MANAGED_BY = "managed-by";
@@ -302,7 +306,9 @@ public class DeploymentMapper {
         if (annotations != null && annotations.containsKey(ANNOTATION_MAX_REPLICAS)) {
             try {
                 maxReplicas = Integer.parseInt(annotations.get(ANNOTATION_MAX_REPLICAS));
-            } catch (NumberFormatException ignored) {}
+            } catch (NumberFormatException e) {
+                log.debug("解析 maxReplicas 注解失败: {}", annotations.get(ANNOTATION_MAX_REPLICAS), e);
+            }
         }
         ScalingPolicy scalingPolicy = new ScalingPolicy(replicas, Math.max(maxReplicas, replicas));
 

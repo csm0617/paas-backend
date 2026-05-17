@@ -1,6 +1,7 @@
 package com.csm.paas.application.service;
 
 import com.csm.paas.application.dto.CreateDeploymentCommand;
+import com.csm.paas.domain.deployment.DeploymentSpec;
 import com.csm.paas.domain.deployment.K8sDeployment;
 import com.csm.paas.domain.deployment.DeploymentRepository;
 import org.springframework.stereotype.Service;
@@ -25,7 +26,28 @@ public class DeploymentAppService {
     }
 
     public K8sDeployment create(String namespace, CreateDeploymentCommand command) {
-        return deploymentRepository.create(namespace, command);
+        DeploymentSpec spec = new DeploymentSpec(
+                command.name(),
+                command.namespace(),
+                command.image(),
+                List.of(new com.csm.paas.domain.application.ContainerPort(command.port(), "TCP")),
+                command.replicas(),
+                command.requestsCpu(),
+                command.requestsMemory(),
+                command.limitsCpu(),
+                command.limitsMemory(),
+                command.nodeSelector(),
+                command.affinityJson(),
+                command.tolerationsJson(),
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null
+        );
+        return deploymentRepository.create(namespace, spec);
     }
 
     public void delete(String namespace, String name) {

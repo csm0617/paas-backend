@@ -1,6 +1,6 @@
 package com.csm.paas.interfaces.websocket;
 
-import io.fabric8.kubernetes.client.KubernetesClient;
+import com.csm.paas.infrastructure.k8s.service.K8sExecService;
 import io.fabric8.kubernetes.client.dsl.LogWatch;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -21,11 +21,11 @@ public class LogsWebSocketHandler extends TextWebSocketHandler {
 
     private static final Logger log = LoggerFactory.getLogger(LogsWebSocketHandler.class);
 
-    private final KubernetesClient kubernetesClient;
+    private final K8sExecService k8sExecService;
     private final Map<String, LogWatch> logWatches = new ConcurrentHashMap<>();
 
-    public LogsWebSocketHandler(KubernetesClient kubernetesClient) {
-        this.kubernetesClient = kubernetesClient;
+    public LogsWebSocketHandler(K8sExecService k8sExecService) {
+        this.k8sExecService = k8sExecService;
     }
 
     @Override
@@ -56,11 +56,7 @@ public class LogsWebSocketHandler extends TextWebSocketHandler {
                 }
             };
 
-            LogWatch watch = kubernetesClient.pods()
-                    .inNamespace(namespace)
-                    .withName(podName)
-                    .tailingLines(100)
-                    .watchLog(out);
+            LogWatch watch = k8sExecService.watchLogs(namespace, podName, 100, out);
 
             logWatches.put(session.getId(), watch);
         } else {

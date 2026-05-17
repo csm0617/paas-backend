@@ -8,6 +8,8 @@ import io.fabric8.kubernetes.api.model.NodeAddress;
 import io.fabric8.kubernetes.api.model.NodeBuilder;
 import io.fabric8.kubernetes.api.model.NodeCondition;
 import io.fabric8.kubernetes.client.KubernetesClient;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Repository;
 
 import java.util.ArrayList;
@@ -17,6 +19,8 @@ import java.util.stream.Collectors;
 
 @Repository
 public class K8sNodeRepositoryImpl implements NodeRepository {
+
+    private static final Logger log = LoggerFactory.getLogger(K8sNodeRepositoryImpl.class);
 
     private final KubernetesClient kubernetesClient;
 
@@ -33,6 +37,7 @@ public class K8sNodeRepositoryImpl implements NodeRepository {
 
     @Override
     public void cordon(String nodeName) {
+        log.info("节点 cordon: {}", nodeName);
         kubernetesClient.nodes().withName(nodeName).edit(n -> new NodeBuilder(n)
                 .editSpec()
                 .withUnschedulable(true)
@@ -42,6 +47,7 @@ public class K8sNodeRepositoryImpl implements NodeRepository {
 
     @Override
     public void uncordon(String nodeName) {
+        log.info("节点 uncordon: {}", nodeName);
         kubernetesClient.nodes().withName(nodeName).edit(n -> new NodeBuilder(n)
                 .editSpec()
                 .withUnschedulable(false)

@@ -1,6 +1,7 @@
 package com.csm.paas.infrastructure.k8s.repository;
 
-import com.csm.paas.application.dto.CreateDeploymentCommand;
+import com.csm.paas.domain.deployment.DeploymentNotFoundException;
+import com.csm.paas.domain.deployment.DeploymentSpec;
 import com.csm.paas.domain.deployment.K8sDeployment;
 import com.csm.paas.domain.deployment.DeploymentRepository;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -44,32 +45,32 @@ public class K8sDeploymentRepositoryImpl implements DeploymentRepository {
     public K8sDeployment get(String namespace, String name) {
         Deployment deployment = kubernetesClient.apps().deployments().inNamespace(namespace).withName(name).get();
         if (deployment == null) {
-            throw new IllegalArgumentException("Deployment not found: " + name);
+            throw new DeploymentNotFoundException(name, namespace);
         }
         return mapToDomain(deployment);
     }
 
     @Override
-    public K8sDeployment create(String namespace, CreateDeploymentCommand command) {
+    public K8sDeployment create(String namespace, DeploymentSpec spec) {
         ContainerBuilder containerBuilder = new ContainerBuilder()
-                .withName(command.name())
-                .withImage(command.image())
-                .addNewPort().withContainerPort(command.port()).endPort();
+                .withName(spec.name())
+                .withImage(spec.image())
+                .addNewPort().withContainerPort(spec.primaryPort()).endPort();
 
         Map<String, Quantity> requests = new HashMap<>();
         Map<String, Quantity> limits = new HashMap<>();
 
-        if (command.requestsCpu() != null && !command.requestsCpu().isBlank()) {
-            requests.put("cpu", new Quantity(command.requestsCpu()));
+        if (spec.requestsCpu() != null && !spec.requestsCpu().isBlank()) {
+            requests.put("cpu", new Quantity(spec.requestsCpu()));
         }
-        if (command.requestsMemory() != null && !command.requestsMemory().isBlank()) {
-            requests.put("memory", new Quantity(command.requestsMemory()));
+        if (spec.requestsMemory() != null && !spec.requestsMemory().isBlank()) {
+            requests.put("memory", new Quantity(spec.requestsMemory()));
         }
-        if (command.limitsCpu() != null && !command.limitsCpu().isBlank()) {
-            limits.put("cpu", new Quantity(command.limitsCpu()));
+        if (spec.limitsCpu() != null && !spec.limitsCpu().isBlank()) {
+            limits.put("cpu", new Quantity(spec.limitsCpu()));
         }
-        if (command.limitsMemory() != null && !command.limitsMemory().isBlank()) {
-            limits.put("memory", new Quantity(command.limitsMemory()));
+        if (spec.limitsMemory() != null && !spec.limitsMemory().isBlank()) {
+            limits.put("memory", new Quantity(spec.limitsMemory()));
         }
         if (!requests.isEmpty() || !limits.isEmpty()) {
             ResourceRequirementsBuilder requirementsBuilder = new ResourceRequirementsBuilder();
@@ -84,18 +85,18 @@ public class K8sDeploymentRepositoryImpl implements DeploymentRepository {
 
         Container container = containerBuilder.build();
         PodSpecBuilder podSpecBuilder = new PodSpecBuilder().withContainers(container);
-        podSpecBuilder.withNodeSelector(command.nodeSelector() != null ? command.nodeSelector() : Map.of());
+        podSpecBuilder.withNodeSelector(spec.nodeSelector() != null ? spec.nodeSelector() : Map.of());
 
-        if (command.affinityJson() != null && !command.affinityJson().isBlank()) {
+        if (spec.affinityJson() != null && !spec.affinityJson().isBlank()) {
             try {
-                podSpecBuilder.withAffinity(objectMapper.readValue(command.affinityJson(), Affinity.class));
+                podSpecBuilder.withAffinity(objectMapper.readValue(spec.affinityJson(), Affinity.class));
             } catch (Exception e) {
                 throw new IllegalArgumentException("Invalid affinityJson", e);
             }
         }
-        if (command.tolerationsJson() != null && !command.tolerationsJson().isBlank()) {
+        if (spec.tolerationsJson() != null && !spec.tolerationsJson().isBlank()) {
             try {
-                List<Toleration> tolerations = objectMapper.readValue(command.tolerationsJson(), new TypeReference<List<Toleration>>() {});
+                List<Toleration> tolerations = objectMapper.readValue(spec.tolerationsJson(), new TypeReference<List<Toleration>>() {});
                 podSpecBuilder.withTolerations(tolerations);
             } catch (Exception e) {
                 throw new IllegalArgumentException("Invalid tolerationsJson", e);
@@ -104,15 +105,15 @@ public class K8sDeploymentRepositoryImpl implements DeploymentRepository {
 
         Deployment deployment = new DeploymentBuilder()
                 .withNewMetadata()
-                .withName(command.name())
+                .withName(spec.name())
                 .withNamespace(namespace)
-                .withLabels(Map.of("app", command.name()))
+                .withLabels(Map.of("app", spec.name()))
                 .endMetadata()
                 .withNewSpec()
-                .withReplicas(command.replicas())
-                .withNewSelector().withMatchLabels(Map.of("app", command.name())).endSelector()
+                .withReplicas(spec.replicas())
+                .withNewSelector().withMatchLabels(Map.of("app", spec.name())).endSelector()
                 .withNewTemplate()
-                .withNewMetadata().withLabels(Map.of("app", command.name())).endMetadata()
+                .withNewMetadata().withLabels(Map.of("app", spec.name())).endMetadata()
                 .withSpec(podSpecBuilder.build())
                 .endTemplate()
                 .endSpec()
@@ -161,8 +162,7 @@ public class K8sDeploymentRepositoryImpl implements DeploymentRepository {
 
         if (deployment.getStatus() != null) {
             domain.setReadyReplicas(deployment.getStatus().getReadyReplicas() != null ? deployment.getStatus().getReadyReplicas() : 0);
-            
-            // Derive a simple status
+
             if (domain.getReplicas() == 0) {
                 domain.setStatus("Stopped");
             } else if (domain.getReadyReplicas() == domain.getReplicas()) {

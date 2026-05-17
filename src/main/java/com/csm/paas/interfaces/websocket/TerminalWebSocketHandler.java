@@ -1,8 +1,9 @@
 package com.csm.paas.interfaces.websocket;
 
-import io.fabric8.kubernetes.client.KubernetesClient;
+import com.csm.paas.infrastructure.k8s.service.K8sExecService;
 import io.fabric8.kubernetes.client.dsl.ExecListener;
 import io.fabric8.kubernetes.client.dsl.ExecWatch;
+import okhttp3.Response;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -21,11 +22,11 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
 
     private static final Logger log = LoggerFactory.getLogger(TerminalWebSocketHandler.class);
 
-    private final KubernetesClient kubernetesClient;
+    private final K8sExecService k8sExecService;
     private final Map<String, ExecWatch> execWatches = new ConcurrentHashMap<>();
 
-    public TerminalWebSocketHandler(KubernetesClient kubernetesClient) {
-        this.kubernetesClient = kubernetesClient;
+    public TerminalWebSocketHandler(K8sExecService k8sExecService) {
+        this.k8sExecService = k8sExecService;
     }
 
     @Override
@@ -43,19 +44,10 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
             String namespace = parts[parts.length - 2];
 
             try {
-                ExecWatch watch = kubernetesClient.pods()
-                        .inNamespace(namespace)
-                        .withName(podName)
-                        .redirectingInput()
-                        .redirectingOutput()
-                        .redirectingError()
-                        .withTTY()
-                        .usingListener(new SimpleListener(session))
-                        .exec("sh", "-c", "bash || sh");
+                ExecWatch watch = k8sExecService.execTerminal(namespace, podName, new SimpleListener(session));
 
                 execWatches.put(session.getId(), watch);
 
-                // Read output stream in a separate thread
                 new Thread(() -> {
                     try {
                         byte[] buffer = new byte[1024];

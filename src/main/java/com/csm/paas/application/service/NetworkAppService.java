@@ -2,12 +2,17 @@ package com.csm.paas.application.service;
 
 import com.csm.paas.application.dto.CreateIngressCommand;
 import com.csm.paas.application.dto.CreateServiceCommand;
+import com.csm.paas.domain.network.IngressNotFoundException;
+import com.csm.paas.domain.network.IngressSpec;
 import com.csm.paas.domain.network.K8sIngress;
 import com.csm.paas.domain.network.K8sService;
 import com.csm.paas.domain.network.NetworkRepository;
+import com.csm.paas.domain.network.ServiceNotFoundException;
+import com.csm.paas.domain.network.ServiceSpec;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
+import java.util.stream.Collectors;
 
 @Service
 public class NetworkAppService {
@@ -28,13 +33,19 @@ public class NetworkAppService {
     }
 
     public K8sService createService(String namespace, CreateServiceCommand command) {
-        return networkRepository.createService(namespace, command);
+        ServiceSpec spec = new ServiceSpec(
+                command.getName(),
+                command.getType(),
+                command.getPorts(),
+                command.getSelector()
+        );
+        return networkRepository.createService(namespace, spec);
     }
 
     public void deleteService(String namespace, String name) {
         boolean deleted = networkRepository.deleteService(namespace, name);
         if (!deleted) {
-            throw new RuntimeException("Service not found for deletion: " + name + " in namespace " + namespace);
+            throw new ServiceNotFoundException(name, namespace);
         }
     }
 
@@ -48,13 +59,23 @@ public class NetworkAppService {
     }
 
     public K8sIngress createIngress(String namespace, CreateIngressCommand command) {
-        return networkRepository.createIngress(namespace, command);
+        List<IngressSpec.IngressRuleSpec> ruleSpecs = command.getRules() != null
+                ? command.getRules().stream()
+                    .map(r -> new IngressSpec.IngressRuleSpec(r.getHost(), r.getPath(), r.getPathType(), r.getServiceName(), r.getServicePort()))
+                    .collect(Collectors.toList())
+                : List.of();
+        IngressSpec spec = new IngressSpec(command.getName(), ruleSpecs);
+        return networkRepository.createIngress(namespace, spec);
     }
 
     public void deleteIngress(String namespace, String name) {
         boolean deleted = networkRepository.deleteIngress(namespace, name);
         if (!deleted) {
-            throw new RuntimeException("Ingress not found for deletion: " + name + " in namespace " + namespace);
+            throw new IngressNotFoundException(name, namespace);
         }
+    }
+
+    public boolean isNodePortAvailable(String namespace, int nodePort) {
+        return networkRepository.isNodePortAvailable(namespace, nodePort);
     }
 }

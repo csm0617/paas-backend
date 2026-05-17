@@ -7,6 +7,7 @@ import io.fabric8.kubernetes.client.KubernetesClient;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
@@ -23,8 +24,8 @@ public class K8sNamespaceRepository implements NamespaceRepository {
     public Namespace save(Namespace namespace) {
         io.fabric8.kubernetes.api.model.Namespace k8sNs = new NamespaceBuilder()
                 .withNewMetadata()
-                .withName(namespace.getName())
-                .withLabels(namespace.getLabels())
+                .withName(namespace.name())
+                .withLabels(namespace.labels())
                 .endMetadata()
                 .build();
 
@@ -57,14 +58,16 @@ public class K8sNamespaceRepository implements NamespaceRepository {
     }
 
     private Namespace toDomain(io.fabric8.kubernetes.api.model.Namespace k8sNs) {
-        Namespace domainNs = new Namespace();
+        String name = null;
+        Map<String, String> labels = null;
+        String status = null;
         if (k8sNs.getMetadata() != null) {
-            domainNs.setName(k8sNs.getMetadata().getName());
-            domainNs.setLabels(k8sNs.getMetadata().getLabels());
+            name = k8sNs.getMetadata().getName();
+            labels = k8sNs.getMetadata().getLabels();
         }
         if (k8sNs.getStatus() != null) {
-            domainNs.setStatus(k8sNs.getStatus().getPhase());
+            status = k8sNs.getStatus().getPhase();
         }
-        return domainNs;
+        return Namespace.restore(name, status, labels, null, null, null);
     }
 }

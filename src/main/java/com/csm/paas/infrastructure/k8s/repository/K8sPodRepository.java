@@ -3,6 +3,8 @@ package com.csm.paas.infrastructure.k8s.repository;
 import com.csm.paas.domain.pod.K8sPod;
 import com.csm.paas.domain.pod.PodRepository;
 import io.fabric8.kubernetes.client.KubernetesClient;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Repository;
 
 import java.util.ArrayList;
@@ -14,6 +16,8 @@ import java.util.stream.Collectors;
 
 @Repository
 public class K8sPodRepository implements PodRepository {
+
+    private static final Logger log = LoggerFactory.getLogger(K8sPodRepository.class);
 
     private final KubernetesClient kubernetesClient;
 
@@ -60,6 +64,7 @@ public class K8sPodRepository implements PodRepository {
 
     @Override
     public boolean delete(String name, String namespace) {
+        log.warn("删除 K8s Pod: {}/{}", namespace, name);
         List<io.fabric8.kubernetes.api.model.StatusDetails> statuses = kubernetesClient.pods()
                 .inNamespace(namespace)
                 .withName(name)

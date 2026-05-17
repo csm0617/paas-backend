@@ -1,7 +1,7 @@
 package com.csm.paas.interfaces.rest;
 
 import com.csm.paas.application.service.NodeAppService;
-import com.csm.paas.domain.node.K8sNode;
+import com.csm.paas.interfaces.rest.dto.NodeResponse;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api/v1/nodes")
@@ -21,8 +22,11 @@ public class NodeController {
     }
 
     @GetMapping
-    public Result<List<K8sNode>> listNodes() {
-        return Result.success(nodeAppService.listNodes());
+    public Result<List<NodeResponse>> listNodes() {
+        List<NodeResponse> list = nodeAppService.listNodes().stream()
+                .map(NodeResponse::from)
+                .collect(Collectors.toList());
+        return Result.success(list);
     }
 
     @PostMapping("/{name}/cordon")

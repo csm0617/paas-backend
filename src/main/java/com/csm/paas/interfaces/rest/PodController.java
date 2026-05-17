@@ -2,10 +2,13 @@ package com.csm.paas.interfaces.rest;
 
 import com.csm.paas.application.service.PodAppService;
 import com.csm.paas.domain.pod.K8sPod;
+import com.csm.paas.interfaces.rest.dto.PodResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api/v1/namespaces/{namespace}/pods")
@@ -18,18 +21,19 @@ public class PodController {
     }
 
     @GetMapping
-    public Result<List<K8sPod>> listPods(
+    public Result<List<PodResponse>> listPods(
             @PathVariable String namespace,
-            @RequestParam(required = false) java.util.Map<String, String> labels
+            @RequestParam(required = false) Map<String, String> labels
     ) {
         List<K8sPod> pods = podAppService.listPods(namespace, labels);
-        return Result.success(pods);
+        List<PodResponse> list = pods.stream().map(PodResponse::from).collect(Collectors.toList());
+        return Result.success(list);
     }
 
     @GetMapping("/{name}")
-    public Result<K8sPod> getPod(@PathVariable String namespace, @PathVariable String name) {
+    public Result<PodResponse> getPod(@PathVariable String namespace, @PathVariable String name) {
         K8sPod pod = podAppService.getPod(namespace, name);
-        return Result.success(pod);
+        return Result.success(PodResponse.from(pod));
     }
 
     @DeleteMapping("/{name}")
@@ -44,12 +48,7 @@ public class PodController {
             @PathVariable String name,
             HttpServletRequest request
     ) {
-        String scheme = request.isSecure() ? "wss" : "ws";
-        String host = request.getServerName();
-        int port = request.getServerPort();
-        boolean isDefaultPort = ("ws".equals(scheme) && port == 80) || ("wss".equals(scheme) && port == 443);
-        String portPart = isDefaultPort ? "" : ":" + port;
-        return Result.success(String.format("%s://%s%s/api/v1/ws/pods/terminal/%s/%s", scheme, host, portPart, namespace, name));
+        return Result.success(WebSocketUrlBuilder.buildTerminalUrl(request, namespace, name));
     }
 
     @GetMapping("/{name}/logs")
